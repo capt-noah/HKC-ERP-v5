@@ -132,6 +132,7 @@ export async function fetchTradeAndAdviceDocs(params: {
   tradeLicense: DocumentInfo | null
   paymentAdvice: DocumentInfo | null
   paymentAdvices: DocumentInfo[]
+  whtReceipts: DocumentInfo[]
   allDocs: ShipmentDocAttachment[]
 }> {
   const { customerId, customerName, salesOrderId, salesIssueId, invoiceId, fsNo, purchaseOrderId, voucherNo } = params
@@ -286,12 +287,19 @@ export async function fetchTradeAndAdviceDocs(params: {
     }
   }
 
-  // 1. Resolve Payment Advice (Order/Issue/Invoice specific)
+  const isWhtDoc = (d: ShipmentDocAttachment) => {
+    const dt = (d.document_type || "").toLowerCase()
+    const fn = (d.file_name || "").toLowerCase()
+    return dt === "wht receipt" || dt.includes("withholding") || dt.includes("wht") || fn.includes("wht_receipt")
+  }
+
+  // 1. Resolve Payment Advice (Order/Issue/Invoice specific, excluding WHT Receipts)
   const adviceDocs = attachedDocs.filter(
     (d) =>
-      d.document_type === "Payment Advice" ||
-      d.document_type?.toLowerCase().includes("advice") ||
-      d.file_name?.toLowerCase().includes("advice")
+      !isWhtDoc(d) &&
+      (d.document_type === "Payment Advice" ||
+        d.document_type?.toLowerCase().includes("advice") ||
+        d.file_name?.toLowerCase().includes("advice"))
   )
   const paymentAdvices: DocumentInfo[] = adviceDocs.map((d) => ({
     id: d.id,
@@ -302,6 +310,17 @@ export async function fetchTradeAndAdviceDocs(params: {
     fileSize: d.file_size,
   }))
   const paymentAdvice: DocumentInfo | null = paymentAdvices[0] || null
+
+  // 1b. Resolve Withholding Tax (WHT) Receipts
+  const whtDocs = attachedDocs.filter(isWhtDoc)
+  const whtReceipts: DocumentInfo[] = whtDocs.map((d) => ({
+    id: d.id,
+    name: d.file_name,
+    url: d.file_url,
+    uploadedAt: d.uploaded_at,
+    uploadedBy: d.uploaded_by,
+    fileSize: d.file_size,
+  }))
 
   // 2. Resolve Trade License / Bank Permit (Order/Issue specific or from Customer Registry)
   let tradeLicense: DocumentInfo | null = null
@@ -347,6 +366,7 @@ export async function fetchTradeAndAdviceDocs(params: {
     tradeLicense,
     paymentAdvice,
     paymentAdvices,
+    whtReceipts,
     allDocs: attachedDocs,
   }
 }
@@ -492,6 +512,52 @@ export async function savePaymentAdvices(params: {
         fileSize: item.fileSize,
         uploadedBy,
       })
+    }
+  }
+}
+
+/**
+ * Persists Withholding Tax (WHT) Receipt attachments separately from Payment Advice.
+ */
+export async function saveWhtReceipts(params: {
+  salesOrderId?: string
+  salesIssueId?: string
+  invoiceId?: string
+  fsNo?: string
+  receipts: Array<{ fileName: string; fileUrl: string; fileSize?: number }>
+  uploadedBy?: string
+}): Promise<void> {
+  const { salesOrderId, salesIssueId, invoiceId, fsNo, receipts, uploadedBy } = params
+  if (!Array.isArray(receipts) || receipts.length === 0) return
+
+  const primaryId = salesIssueId || invoiceId || salesOrderId || fsNo
+  if (!primaryId) return
+
+  const primaryType: ShipmentDocAttachment["record_type"] = salesIssueId
+    ? "sales_issue"
+    : invoiceId
+      ? "invoice"
+      : "sales_order"
+
+  const now = new Date().toISOString()
+  const user = uploadedBy || "Sales Officer"
+
+  for (const item of receipts) {
+    if (!item.fileUrl || !item.fileName) continue
+    if (item.fileUrl.startsWith("data:") || item.fileUrl.startsWith("blob:")) continue
+    try {
+      await uploadShipmentDoc({
+        record_id: primaryId,
+        record_type: primaryType,
+        document_type: "WHT Receipt",
+        file_name: item.fileName,
+        file_url: item.fileUrl,
+        file_size: item.fileSize || 102400,
+        uploaded_at: now,
+        uploaded_by: user,
+      })
+    } catch (err) {
+      console.warn(`Failed saving WHT Receipt for ${primaryId}:`, err)
     }
   }
 }

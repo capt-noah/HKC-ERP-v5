@@ -4,7 +4,18 @@ import { API_BASE, getAuthHeaders } from "./apiPersistence"
 export interface DeletionEligibility {
   canDelete: boolean
   isPermanentlyBlocked: boolean
+  requiresApproval?: boolean
+  approvalStatus?: string
+  status?: string
+  fsNo?: string
+  salesOrderId?: string | null
   salesCount?: number
+  warningSummary?: {
+    invoices: number
+    payments: number
+    journalEntries: number
+    stockMovements: number
+  }
   reason: string
 }
 

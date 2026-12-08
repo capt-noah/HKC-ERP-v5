@@ -22,6 +22,7 @@ export const navSections: NavSection[] = [
     children: [
       { label: "Dashboard", path: "/inventory" },
       { label: "Stock", path: "/inventory/stock" },
+      { label: "Daily Report", path: "/inventory/daily-report" },
       { label: "Processing Services", path: "/inventory/processing-services" },
     ],
   },

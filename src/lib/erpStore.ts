@@ -124,6 +124,7 @@ export interface Product {
   wh1Entries?: WH1Entry[]
   binCardEntries?: BinCardMovementEntry[]
   origin: string
+  supplierId?: string
   supplierName: string
   inventoryAssetAccount?: string
   cogsAccount?: string
@@ -796,6 +797,8 @@ class ErpStore {
           expiryDate: latestExpiry,
           manufacturingDate: latestMfg,
           mfgDate: latestMfg,
+          supplierId: p.supplierId || p.supplier_id || undefined,
+          supplierName: p.supplierName || p.supplier_name || "",
           batches: mappedBatches.length > 0 ? mappedBatches : p.batches || [],
           binCardEntries: pharmaBinEntries,
           stockBreakdown: Array.isArray(p.stockBreakdown) && p.stockBreakdown.length > 0

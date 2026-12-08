@@ -159,6 +159,9 @@ export interface Invoice {
   subtotal: number
   tax_amount: number
   tax_rate?: number
+  wht_rate?: number
+  wht_amount?: number
+  net_receivable?: number
   discount_amount?: number
   payment_terms?: string
   notes?: string
@@ -724,14 +727,19 @@ class FinanceStore {
         })
         const totalVal = Number(inv.total ?? inv.total_amount ?? inv.amount ?? (line_items.length > 0 ? line_items.reduce((s, i) => s + i.line_total, 0) : 0))
         const subtotalVal = Number(inv.subtotal ?? (line_items.length > 0 ? line_items.reduce((s, i) => s + i.line_total, 0) : totalVal))
+        const whtAmount = Number(inv.wht_amount || 0)
+        const netReceivable = Number(inv.net_receivable ?? Math.max(0, totalVal - whtAmount))
         const amountPaid = Number(inv.amount_paid || 0)
-        const balanceDue = Number(inv.balance_due !== undefined ? inv.balance_due : Math.max(0, totalVal - amountPaid))
-        const isPaid = (inv.status || "").toLowerCase() === "paid" || (totalVal > 0 && balanceDue <= 0)
+        const balanceDue = Number(inv.balance_due !== undefined && inv.balance_due !== null ? inv.balance_due : Math.max(0, netReceivable - amountPaid))
+        const isPaid = (inv.status || "").toLowerCase() === "paid" || (netReceivable > 0 && balanceDue <= 0)
         return {
           ...inv,
           customer_name: inv.customer_name || inv.customer || "Customer",
           line_items: line_items.length > 0 ? line_items : [{ description: `Invoice ${inv.invoice_number || inv.id}`, quantity: 1, unit_price: totalVal, line_total: totalVal }],
           subtotal: subtotalVal,
+          wht_rate: Number(inv.wht_rate || 0),
+          wht_amount: whtAmount,
+          net_receivable: netReceivable,
           total: totalVal,
           total_amount: totalVal,
           amount_paid: amountPaid,
@@ -764,7 +772,7 @@ class FinanceStore {
           ...t,
           id: t.id,
           name: t.name || "Tax Rule",
-          ratePercent: Number(t.ratePercent ?? t.rate ?? 0),
+          ratePercent: Number(t.ratePercent ?? t.rate_percent ?? t.rate ?? 0),
           type: t.type || "VAT/GST",
           accountCode: t.accountCode ?? t.gl_account_code ?? "2000-05",
           isInclusive: Boolean(t.isInclusive ?? t.is_inclusive ?? false),
@@ -1163,9 +1171,9 @@ class FinanceStore {
               return Boolean(matchIssueId || matchLinkedInv || matchFsNo || matchRefNo || matchSoId)
             })
             const totalPaidFromPayments = paymentsForThisIssue.reduce((s, p) => s + Number(p.amount || 0), 0)
-            const actualAmountPaid = isCash ? invoiceTotal : Math.max(Number(si.amount_paid || 0), totalPaidFromPayments)
-            const actualBalanceDue = isCash ? 0 : Math.max(0, invoiceTotal - actualAmountPaid)
-            const isFullyPaid = invoiceTotal > 0 && actualBalanceDue <= 0 && (isCash || actualAmountPaid > 0)
+            const actualAmountPaid = isCash ? netReceivableDue : Math.max(Number(si.amount_paid || 0), totalPaidFromPayments)
+            const actualBalanceDue = isCash ? 0 : Math.max(0, netReceivableDue - actualAmountPaid)
+            const isFullyPaid = netReceivableDue > 0 && actualBalanceDue <= 0 && (isCash || actualAmountPaid > 0)
             const actualStatus: Invoice["status"] = isFullyPaid ? "Paid" : (actualAmountPaid > 0 ? "Partially Paid" : "Sent")
             const actualSettlement: Invoice["settlement_status"] = isFullyPaid ? "Fully Settled" : (actualAmountPaid > 0 ? "Ongoing" : "Unpaid")
 
@@ -1211,6 +1219,9 @@ class FinanceStore {
               subtotal: subtotal,
               tax_amount: vatAmount,
               tax_rate: taxRate,
+              wht_rate: Number(si.wht_rate || 0),
+              wht_amount: whtAmount,
+              net_receivable: netReceivableDue,
               discount_amount: discountAmount,
               payment_terms: isCash ? "Cash" : "Credit (Net 30)",
               total: invoiceTotal,
@@ -4859,8 +4870,10 @@ class FinanceStore {
         if (matchesLinkedId || matchesSalesIssue || matchesSalesOrder || matchesPurchaseOrder) {
           partyName = inv.supplier_name || inv.customer_name || partyName
           const invTotalVal = Number(inv.total_amount ?? inv.total ?? 0)
+          const invWhtVal = Number(inv.wht_amount || 0)
+          const netCollectible = Number(inv.net_receivable ?? Math.max(0, invTotalVal - invWhtVal))
           const newPaid = Number((inv.amount_paid + paymentData.amount).toFixed(2))
-          const newBal = Number(Math.max(0, invTotalVal - newPaid).toFixed(2))
+          const newBal = Number(Math.max(0, netCollectible - newPaid).toFixed(2))
           let newStatus: Invoice["status"] = inv.status
           let newSettlement: Invoice["settlement_status"] = "Ongoing"
 
@@ -5946,7 +5959,12 @@ class FinanceStore {
   }
 
   public addTaxRule(rule: Partial<TaxRule> & { name: string; ratePercent: number }): TaxRule {
-    const newId = `TAX-${String(this.taxRules.length + 1).padStart(2, "0")}`
+    let seq = this.taxRules.length + 1
+    let newId = `TAX-${String(seq).padStart(2, "0")}-${Date.now().toString(36).toUpperCase().slice(-4)}`
+    while (this.taxRules.some((r) => r.id === newId)) {
+      seq += 1
+      newId = `TAX-${String(seq).padStart(2, "0")}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`
+    }
     const ratePercent = Number(rule.ratePercent || 0)
     const newRule: TaxRule = {
       id: newId,
@@ -5974,11 +5992,14 @@ class FinanceStore {
         ...t,
         ...updated,
         ratePercent,
+        rate_percent: ratePercent,
         rate: ratePercent,
         accountCode: updated.accountCode !== undefined ? updated.accountCode : t.accountCode,
         gl_account_code: updated.accountCode !== undefined ? updated.accountCode : t.accountCode,
         isInclusive: updated.isInclusive !== undefined ? updated.isInclusive : t.isInclusive,
         is_inclusive: updated.isInclusive !== undefined ? updated.isInclusive : t.isInclusive,
+        isDeduction: updated.isDeduction !== undefined ? updated.isDeduction : t.isDeduction,
+        is_deduction: updated.isDeduction !== undefined ? updated.isDeduction : t.isDeduction,
       } as any
     })
     persistResources([{ resource: "tax_rules", items: this.taxRules }])

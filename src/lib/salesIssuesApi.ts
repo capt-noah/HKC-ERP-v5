@@ -36,8 +36,13 @@ export interface SalesIssue {
   subtotal?: number
   vat_rate?: number
   vat_amount?: number
+  tax_rule_id?: string | null
   tax_rate?: number
   tax_amount?: number
+  apply_wht?: boolean
+  wht_rate?: number
+  wht_amount?: number
+  net_receivable?: number
   total_amount: number
   amount_paid?: number
   balance_due?: number
@@ -140,6 +145,19 @@ export function cancelSalesIssue(id: string) {
 
 export function deleteSalesIssue(id: string) {
   return api<{ ok: true }>(`/api/sales-issues/${encodeURIComponent(id)}`, { method: "DELETE" })
+}
+
+export interface NextFsNoInfo {
+  nextFsNo: string
+  plainNextFsNo: string
+  lastFiscalFsNo: string | null
+  lastSaleDate: string | null
+  subsequentManualCount: number
+  format: string
+}
+
+export function getNextFsNo() {
+  return api<NextFsNoInfo>("/api/sales-issues/next-fs-no")
 }
 
 export function getAvailableBatches(itemId: string, warehouseId: string) {

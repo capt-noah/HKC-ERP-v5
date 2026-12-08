@@ -86,9 +86,17 @@ export function RecordDeleteModal({
 
   if (!isOpen) return null
 
-  // Determine mode
+  // Determine mode: Pending/Declined SOs and Draft/Cancelled SIs allow direct confirmation (`requiresApproval === false`);
+  // Approved SOs, Posted SIs, and other strict governance resources require Superadmin approval for non-superadmins.
   const isBlocked = eligibility !== null && !eligibility.canDelete
-  const isRequestMode = !isSuperadmin && Boolean(resourceType) && !isBlocked
+  const isRequestMode = !isSuperadmin && Boolean(resourceType) && !isBlocked && eligibility?.requiresApproval !== false
+  const impactSummary = eligibility?.warningSummary
+  const hasImpact =
+    impactSummary &&
+    (impactSummary.invoices > 0 ||
+      impactSummary.payments > 0 ||
+      impactSummary.journalEntries > 0 ||
+      impactSummary.stockMovements > 0)
 
   const handleSubmitRequest = async () => {
     if (!resourceType || !recordId) return
@@ -231,10 +239,15 @@ export function RecordDeleteModal({
                     </div>
                   ) : (
                     <>
-                      <div className="p-3 bg-amber-50/80 rounded-2xl border border-amber-200/70">
+                      <div className="p-3 bg-amber-50/80 rounded-2xl border border-amber-200/70 space-y-1.5">
                         <p className="text-xs text-amber-900 font-medium leading-relaxed">
-                          Staff members cannot delete records directly. Please provide a reason to request approval from the Superadmin.
+                          Direct deletion of this protected record is restricted to Superadmin. Please provide a reason to submit a Deletion Request for approval.
                         </p>
+                        {hasImpact && impactSummary && (
+                          <p className="text-[11px] font-bold text-amber-950">
+                            Approval will reverse {impactSummary.stockMovements} stock movement(s) and remove {impactSummary.invoices} invoice(s), {impactSummary.payments} payment(s), and {impactSummary.journalEntries} GL journal entry/entries.
+                          </p>
+                        )}
                       </div>
 
                       <div className="space-y-1.5">
@@ -269,6 +282,11 @@ export function RecordDeleteModal({
                   {isSuperadmin && resourceType && (
                     <div className="px-2.5 py-1.5 bg-purple-50 rounded-xl border border-purple-200 text-[11px] font-bold text-purple-900 inline-block">
                       Superadmin Override: Direct Deletion Authorized
+                    </div>
+                  )}
+                  {hasImpact && impactSummary && (
+                    <div className="p-3 bg-rose-50/80 rounded-2xl border border-rose-200 text-[11px] font-bold text-rose-900 leading-relaxed">
+                      Full Cascading Reversal: Deleting this record will reverse {impactSummary.stockMovements} stock movement(s) and permanently delete {impactSummary.invoices} invoice(s), {impactSummary.payments} payment(s), {impactSummary.journalEntries} GL journal entry/entries, and attached documents.
                     </div>
                   )}
                   <p className="text-xs text-zinc-500 font-medium leading-relaxed">{description}</p>

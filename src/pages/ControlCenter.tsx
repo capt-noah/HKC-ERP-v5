@@ -30,6 +30,7 @@ import {
   Receipt,
   ArrowRight,
   Tag,
+  Trash2,
 } from "lucide-react"
 import {
   ResponsiveContainer,
@@ -56,12 +57,14 @@ import { useFinanceStore, isCogsAccount } from "@/lib/financeStore"
 import { useAuthStore } from "@/lib/authStore"
 import { useFeedback } from "@/context/FeedbackContext"
 import { DocumentPreviewModal } from "@/components/DocumentPreviewModal"
+import { RecordDeleteModal } from "@/components/RecordDeleteModal"
 import { fetchAllShipmentDocs, fetchDocumentsForRecord, type ShipmentDocAttachment } from "@/lib/tradeDocumentService"
 import { type HRData, loadHRData, money } from "@/lib/hrApi"
 import { loadResource } from "@/lib/apiPersistence"
 import { listSalesIssues, type SalesIssue } from "@/lib/salesIssuesApi"
 import { isExportWarehouse, isPharmaWarehouse } from "@/lib/warehouses"
 import { DeletionRequestsPanel } from "@/components/admin/DeletionRequestsPanel"
+import { DailyReportView } from "@/components/inventory/DailyReportView"
 import { useDeletionStore } from "@/lib/deletionStore"
 import { getExpiringItemsSummary } from "@/lib/expiryUtils"
 import { formatDateTimeDisplay, parseSafeDate } from "@/lib/dateUtils"
@@ -274,10 +277,14 @@ export default function ControlCenter() {
   const [searchParams, setSearchParams] = useSearchParams()
 
   const tabParam = searchParams.get("tab")
-  const initialTab = tabParam === "approvals" || tabParam === "logs" || tabParam === "overview" || tabParam === "deletions" ? tabParam : "overview"
+  const txParam = searchParams.get("tx")
+  const initialTab =
+    tabParam === "approvals" || tabParam === "logs" || tabParam === "overview" || tabParam === "deletions" || tabParam === "daily-report"
+      ? tabParam
+      : "overview"
   const chartParam = searchParams.get("chart")
   const initialChart = chartParam === "profit" || chartParam === "inventory" || chartParam === "revenue" ? chartParam : "revenue"
-  const [activeTab, setActiveTab] = useState<"overview" | "logs" | "approvals" | "deletions">(initialTab)
+  const [activeTab, setActiveTab] = useState<"overview" | "logs" | "approvals" | "deletions" | "daily-report">(initialTab)
   const [chartMode, setChartMode] = useState<"revenue" | "profit" | "inventory">(initialChart)
   const [adminExpiryTier, setAdminExpiryTier] = useState<"ALL" | "CRITICAL" | "WARNING" | "EXPIRED">("ALL")
   const [adminExpiryWarehouse, setAdminExpiryWarehouse] = useState<string>("ALL")
@@ -289,7 +296,7 @@ export default function ControlCenter() {
   }, [fetchDeletionRequests])
 
   useEffect(() => {
-    if (tabParam === "approvals" || tabParam === "logs" || tabParam === "overview" || tabParam === "deletions") {
+    if (tabParam === "approvals" || tabParam === "logs" || tabParam === "overview" || tabParam === "deletions" || tabParam === "daily-report") {
       setActiveTab(tabParam)
     }
   }, [tabParam])
@@ -300,7 +307,7 @@ export default function ControlCenter() {
     }
   }, [chartParam])
 
-  const handleTabChange = (newTab: "overview" | "logs" | "approvals" | "deletions") => {
+  const handleTabChange = (newTab: "overview" | "logs" | "approvals" | "deletions" | "daily-report") => {
     setActiveTab(newTab)
     const nextParams: Record<string, string> = { tab: newTab }
     if (chartMode !== "revenue") nextParams.chart = chartMode
@@ -359,6 +366,8 @@ export default function ControlCenter() {
   const [approveModalOrder, setApproveModalOrder] = useState<SalesOrder | null>(null)
   const [declineModalOrder, setDeclineModalOrder] = useState<SalesOrder | null>(null)
   const [viewModalOrder, setViewModalOrder] = useState<SalesOrder | null>(null)
+  const [deleteModalOrder, setDeleteModalOrder] = useState<SalesOrder | null>(null)
+  const [isDeletingOrder, setIsDeletingOrder] = useState(false)
   const [declineReasonText, setDeclineReasonText] = useState<string>("")
   const [isProcessingAction, setIsProcessingAction] = useState<string | null>(null)
 
@@ -383,7 +392,15 @@ export default function ControlCenter() {
   useEffect(() => {
     if (activeTab === "approvals" || activeTab === "overview") {
       loadShipmentDocs()
+      void erp.loadSalesData(true).catch(() => {})
     }
+    const handleFocus = () => {
+      if (activeTab === "approvals" || activeTab === "overview") {
+        void erp.loadSalesData(true).catch(() => {})
+      }
+    }
+    window.addEventListener("focus", handleFocus)
+    return () => window.removeEventListener("focus", handleFocus)
   }, [activeTab, loadShipmentDocs])
 
   useEffect(() => {
@@ -1326,6 +1343,16 @@ export default function ControlCenter() {
                 {pendingDeletionCount}
               </span>
             )}
+          </button>
+          <button
+            onClick={() => handleTabChange("daily-report")}
+            className={cn(
+              "px-3.5 sm:px-4 py-2 sm:py-2.5 text-[11px] sm:text-xs font-black uppercase tracking-wider rounded-xl transition-all flex items-center gap-2 whitespace-nowrap shrink-0 active:scale-95 cursor-pointer",
+              activeTab === "daily-report" ? "bg-zinc-900 text-white shadow-sm" : "text-gray-500 hover:text-black hover:bg-black/5"
+            )}
+          >
+            <FileText className="size-4 shrink-0" />
+            Daily Report
           </button>
         </div>
 
@@ -2729,16 +2756,37 @@ export default function ControlCenter() {
                                 <td className="py-4 px-5 text-right whitespace-nowrap">
                                   <div className="flex items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
                                     {status === "Pending" && (
-                                      <button
-                                        type="button"
-                                        disabled={isProcessing}
-                                        onClick={() => setApproveModalOrder(so)}
-                                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-extrabold text-[11px] transition-all border border-emerald-200/80 active:scale-95 shadow-2xs disabled:opacity-50 cursor-pointer"
-                                        title="Approve Sales Order"
-                                      >
-                                        <Check className="size-3 text-emerald-700" /> Approve
-                                      </button>
+                                      <>
+                                        <button
+                                          type="button"
+                                          disabled={isProcessing}
+                                          onClick={() => setApproveModalOrder(so)}
+                                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-extrabold text-[11px] transition-all border border-emerald-200/80 active:scale-95 shadow-2xs disabled:opacity-50 cursor-pointer"
+                                          title="Approve Sales Order"
+                                        >
+                                          <Check className="size-3 text-emerald-700" /> Approve
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={isProcessing}
+                                          onClick={() => handleOpenDeclineModal(so)}
+                                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 font-extrabold text-[11px] transition-all border border-rose-200/80 active:scale-95 shadow-2xs disabled:opacity-50 cursor-pointer"
+                                          title="Decline Sales Order"
+                                        >
+                                          <X className="size-3 text-rose-600" /> Decline
+                                        </button>
+                                      </>
                                     )}
+
+                                    <button
+                                      type="button"
+                                      disabled={isProcessing}
+                                      onClick={() => setDeleteModalOrder(so)}
+                                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 font-extrabold text-[11px] transition-all border border-rose-200/80 active:scale-95 shadow-2xs disabled:opacity-50 cursor-pointer"
+                                      title="Delete Sales Order (with confirmation)"
+                                    >
+                                      <Trash2 className="size-3 text-rose-600" /> Delete
+                                    </button>
 
                                     {/* View Details Button */}
                                     <button
@@ -2762,6 +2810,26 @@ export default function ControlCenter() {
               </>
             )}
           </div>
+        )}
+
+        {/* Tab Content 4: Deletion Requests */}
+        {activeTab === "deletions" && (
+          <DeletionRequestsPanel />
+        )}
+
+        {/* Tab Content 5: Daily Report (Transactions Ledger) */}
+        {activeTab === "daily-report" && (
+          <DailyReportView
+            mode="admin"
+            initialSelectedTxId={txParam}
+            onClearSelectedTxId={() => {
+              if (searchParams.has("tx")) {
+                const next = new URLSearchParams(searchParams)
+                next.delete("tx")
+                setSearchParams(next)
+              }
+            }}
+          />
         )}
       </div>
 
@@ -3248,6 +3316,16 @@ export default function ControlCenter() {
                       {viewModalOrder.approvalStatus === "Approved" ? "Revoke / Decline Order" : "Decline Order"}
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDeleteModalOrder(viewModalOrder)
+                      setViewModalOrder(null)
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black transition-all shadow-sm cursor-pointer"
+                  >
+                    <Trash2 className="size-3.5" /> Delete Order
+                  </button>
                   {viewModalOrder.approvalStatus === "Pending" && (
                     <button
                       type="button"
@@ -3266,11 +3344,6 @@ export default function ControlCenter() {
           </div>
         )}
 
-        {/* Tab Content 4: Deletion Requests */}
-        {activeTab === "deletions" && (
-          <DeletionRequestsPanel />
-        )}
-
       {/* Document Preview Modal */}
       <DocumentPreviewModal
         isOpen={!!previewDocUrl}
@@ -3280,6 +3353,43 @@ export default function ControlCenter() {
         }}
         fileUrl={previewDocUrl}
         fileName={previewDocName}
+      />
+
+      {/* Sales Order Deletion Confirmation Modal (with Sales Issue Guardrail) */}
+      <RecordDeleteModal
+        isOpen={!!deleteModalOrder}
+        title="Delete Sales Order Contract?"
+        recordId={deleteModalOrder?.id}
+        recordName={
+          deleteModalOrder
+            ? `${deleteModalOrder.customer || "Customer"} — ETB ${Number(deleteModalOrder.amount || 0).toLocaleString()} (${deleteModalOrder.approvalStatus || "Pending"})`
+            : ""
+        }
+        resourceType="sales_orders"
+        warehouseId={deleteModalOrder?.warehouse}
+        description="Are you sure you want to permanently delete this Sales Order? This removes the order and its pending approval record from the system."
+        isDeleting={isDeletingOrder}
+        onClose={() => {
+          if (isDeletingOrder) return
+          setDeleteModalOrder(null)
+        }}
+        onConfirmDelete={async () => {
+          if (!deleteModalOrder) return
+          setIsDeletingOrder(true)
+          try {
+            await erp.deleteSalesOrder(deleteModalOrder.id)
+            showToast(
+              "Sales Order Deleted",
+              "info",
+              `Sales Order ${deleteModalOrder.id} has been permanently deleted.`
+            )
+            setDeleteModalOrder(null)
+          } catch (err: any) {
+            showToast("Deletion Blocked", "warning", err?.message || "Failed to delete Sales Order.")
+          } finally {
+            setIsDeletingOrder(false)
+          }
+        }}
       />
     </div>
   )

@@ -28,6 +28,7 @@ import PurchaseOrders from "@/pages/PurchaseOrders"
 import SalesOrders from "@/pages/SalesOrders"
 import InventoryDashboard from "@/pages/inventory/InventoryDashboard"
 import StockProducts from "@/pages/inventory/StockProducts"
+import InventoryDailyReport from "@/pages/inventory/DailyReport"
 import AddStockItem from "@/pages/inventory/AddStockItem"
 import HRDashboard from "@/pages/HRDashboard"
 import ControlCenter from "@/pages/ControlCenter"
@@ -104,6 +105,7 @@ export function App() {
         <Route path="/inventory" element={<ProtectedRoute allowedRoles={["superadmin", "inventory"]}><InventoryDashboard /></ProtectedRoute>} />
         <Route path="/inventory/dashboard" element={<Navigate to="/inventory" replace />} />
         <Route path="/inventory/stock" element={<ProtectedRoute allowedRoles={["superadmin", "inventory"]}><StockProducts /></ProtectedRoute>} />
+        <Route path="/inventory/daily-report" element={<ProtectedRoute allowedRoles={["superadmin", "inventory"]}><InventoryDailyReport /></ProtectedRoute>} />
         <Route path="/inventory/bin-card" element={<Navigate to="/inventory/stock" replace />} />
         <Route path="/inventory/processing-services" element={<ProtectedRoute allowedRoles={["superadmin", "inventory"]}><ProcessingServices /></ProtectedRoute>} />
         <Route path="/inventory/toll-processing" element={<Navigate to="/inventory/processing-services" replace />} />

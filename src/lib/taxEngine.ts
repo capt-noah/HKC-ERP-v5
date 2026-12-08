@@ -7,7 +7,7 @@ export interface TaxRule {
   id: string
   name: string
   ratePercent: number
-  type: "VAT/GST" | "Withholding Tax (TDS)" | "Turnover Tax (TOT)" | "Customs Duty" | "Exempt"
+  type: "VAT/GST" | "Withholding Tax (TDS)" | "Turnover Tax (TOT)" | "Customs Duty" | "Exempt" | (string & {})
   accountCode: string          // e.g. "2000-05", "1320-06-01", "2000-04", "1320-06-02"
   isInclusive: boolean         // Whether price already includes tax
   isDeduction: boolean         // True for WHT (deducted from payout), False for VAT (added to total)

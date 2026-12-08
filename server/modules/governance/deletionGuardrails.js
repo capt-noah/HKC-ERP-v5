@@ -167,41 +167,156 @@ export async function checkStockMovementDeletable(movementId) {
 export async function checkSalesOrderDeletable(soId) {
   const cleanId = String(soId).trim()
 
-  // 1. Check if sales order is linked to any sales issue
+  // 1. Check if sales order is linked to any sales issue (Sales Issues must be deleted first from Sales Issued)
   const [issues] = await pool.query(
-    "SELECT COUNT(*) as cnt FROM `sales_issues` WHERE sales_order_id = ? OR reference_no = ?",
+    "SELECT COUNT(*) as cnt, GROUP_CONCAT(COALESCE(NULLIF(fs_no, ''), id) SEPARATOR ', ') as fs_list FROM `sales_issues` WHERE sales_order_id = ? OR reference_no = ?",
     [cleanId, cleanId]
   )
   if (issues[0].cnt > 0) {
+    const fsDesc = issues[0].fs_list ? ` (${issues[0].fs_list})` : ""
     return {
       canDelete: false,
       isPermanentlyBlocked: true,
-      reason: `Sales Order '${cleanId}' has already been issued to the warehouse (${issues[0].cnt} linked sales issue). Deleting it is prohibited.`,
+      requiresApproval: false,
+      reason: `Sales Order '${cleanId}' has ${issues[0].cnt} linked Sales Issue(s)${fsDesc}. Delete the Sales Issue from the Sales Issue page first to reverse stock and finance records.`,
     }
   }
 
-  // 2. Check order status / stage
-  const [soRows] = await pool.query(
-    "SELECT id, status, stage FROM `sales_orders` WHERE id = ? LIMIT 1",
+  // 2. Check active non-cancelled invoices referencing this sales order without a sales issue
+  const [invoices] = await pool.query(
+    "SELECT COUNT(*) as cnt FROM `invoices` WHERE sales_order_id = ? AND LOWER(COALESCE(status, '')) != 'cancelled'",
     [cleanId]
   )
+  if (invoices[0].cnt > 0) {
+    return {
+      canDelete: false,
+      isPermanentlyBlocked: true,
+      requiresApproval: false,
+      reason: `Sales Order '${cleanId}' has ${invoices[0].cnt} active linked Invoice(s). Delete the linked Sales Issue or Invoice first.`,
+    }
+  }
+
+  // 3. Check order stage, delivery_status, and approval_status (no nonexistent `status` column)
+  const [soRows] = await pool.query(
+    "SELECT id, stage, approval_status, delivery_status FROM `sales_orders` WHERE id = ? OR order_number = ? LIMIT 1",
+    [cleanId, cleanId]
+  )
+  let approvalStatus = "Pending"
   if (soRows.length > 0) {
     const so = soRows[0]
-    const st = String(so.status || "").toLowerCase()
+    approvalStatus = String(so.approval_status || "Pending")
     const stage = String(so.stage || "").toLowerCase()
-    if (["issued", "delivered", "fulfilled", "completed"].includes(st) || ["issued", "delivered", "fulfilled"].includes(stage)) {
+    const deliveryStatus = String(so.delivery_status || "").toLowerCase()
+    if (
+      ["issued", "delivered", "fulfilled", "completed"].includes(stage) ||
+      ["delivered", "fulfilled"].includes(deliveryStatus)
+    ) {
       return {
         canDelete: false,
         isPermanentlyBlocked: true,
-        reason: `Sales Order '${cleanId}' has status '${so.status || so.stage}'. Orders that have been issued or delivered cannot be deleted.`,
+        requiresApproval: false,
+        approvalStatus,
+        reason: `Sales Order '${cleanId}' has stage '${so.stage}'. Orders that have been issued or delivered cannot be deleted directly.`,
       }
     }
+  }
+
+  const requiresApproval = approvalStatus.toLowerCase() === "approved"
+  return {
+    canDelete: true,
+    isPermanentlyBlocked: false,
+    requiresApproval,
+    approvalStatus,
+    reason: requiresApproval
+      ? `Sales Order '${cleanId}' is Approved and has zero Sales Issues. Direct deletion is restricted to Superadmin (Sales Admin must submit a Deletion Request).`
+      : `Sales Order '${cleanId}' (${approvalStatus}) has zero Sales Issues and is eligible for deletion.`,
+  }
+}
+
+export async function checkSalesIssueDeletable(issueId) {
+  const cleanId = String(issueId).trim()
+  const [rows] = await pool.query(
+    "SELECT id, fs_no, issue_number, status, sales_order_id FROM `sales_issues` WHERE id = ? OR fs_no = ? OR issue_number = ? LIMIT 1",
+    [cleanId, cleanId, cleanId]
+  )
+
+  if (rows.length === 0) {
+    return {
+      canDelete: false,
+      isPermanentlyBlocked: true,
+      requiresApproval: false,
+      reason: `Sales Issue '${cleanId}' was not found.`,
+    }
+  }
+
+  const issue = rows[0]
+  const idVal = String(issue.id || cleanId).trim()
+  const fsVal = String(issue.fs_no || issue.issue_number || idVal).trim()
+  const statusVal = String(issue.status || "Draft")
+  const isPosted = statusVal.toUpperCase() === "POSTED"
+
+  const [invRows] = await pool.query(
+    "SELECT id, invoice_number FROM `invoices` WHERE id IN (?, ?) OR sales_issue_id IN (?, ?) OR fs_no IN (?, ?)",
+    [`INV-SI-${idVal}`, `INV-SI-${fsVal}`, idVal, fsVal, idVal, fsVal]
+  )
+  const invKeys = Array.from(
+    new Set(invRows.flatMap((r) => [r.id, r.invoice_number]).filter(Boolean).map(String))
+  )
+
+  let paymentIds = []
+  if (invKeys.length > 0) {
+    const [payRows] = await pool.query(
+      "SELECT id FROM `payments` WHERE sales_issue_id IN (?, ?) OR linked_invoice_id IN (?) OR reference IN (?, ?)",
+      [idVal, fsVal, invKeys, idVal, fsVal]
+    )
+    paymentIds = payRows.map((p) => String(p.id))
+  } else {
+    const [payRows] = await pool.query(
+      "SELECT id FROM `payments` WHERE sales_issue_id IN (?, ?) OR reference IN (?, ?)",
+      [idVal, fsVal, idVal, fsVal]
+    )
+    paymentIds = payRows.map((p) => String(p.id))
+  }
+
+  const sourceKeys = Array.from(new Set([idVal, fsVal, ...invKeys, ...paymentIds]))
+  const jeIds = [
+    `JE-SALE-${idVal}`,
+    `JE-SALE-${fsVal}`,
+    `JE-COGS-${idVal}`,
+    `JE-COGS-${fsVal}`,
+    ...paymentIds.map((pid) => `JE-PAY-${pid}`),
+  ]
+  const [jeRows] = await pool.query(
+    "SELECT COUNT(DISTINCT id) as cnt FROM `journal_entries` WHERE id IN (?) OR source_id IN (?)",
+    [jeIds, sourceKeys]
+  )
+  const [smRows] = await pool.query(
+    "SELECT COUNT(*) as cnt FROM `stock_movements` WHERE reference_type = 'SALES_ISSUE' AND reference_id IN (?, ?)",
+    [idVal, fsVal]
+  )
+  const [expRows] = await pool.query(
+    "SELECT COUNT(*) as cnt FROM `export_warehouse_movements` WHERE voucher_no IN (?, ?) AND movement_type = 'OUTBOUND_DISPATCH'",
+    [idVal, fsVal]
+  )
+
+  const warningSummary = {
+    invoices: invRows.length,
+    payments: paymentIds.length,
+    journalEntries: Number(jeRows[0]?.cnt || 0),
+    stockMovements: Number(smRows[0]?.cnt || 0) + Number(expRows[0]?.cnt || 0),
   }
 
   return {
     canDelete: true,
     isPermanentlyBlocked: false,
-    reason: `Sales Order '${cleanId}' has not been issued. Eligible for deletion.`,
+    requiresApproval: isPosted,
+    status: statusVal,
+    fsNo: fsVal,
+    salesOrderId: issue.sales_order_id || null,
+    warningSummary,
+    reason: isPosted
+      ? `Deleting Posted Sales Issue '${fsVal}' reverses inventory deductions and removes ${warningSummary.invoices} invoice(s), ${warningSummary.payments} payment(s), and ${warningSummary.journalEntries} journal entry/entries.`
+      : `Sales Issue '${fsVal}' (${statusVal}) is eligible for direct deletion.`,
   }
 }
 
@@ -274,6 +389,9 @@ export async function validateRecordDeletable(resource, id) {
   }
   if (normResource === "sales_orders") {
     return await checkSalesOrderDeletable(id)
+  }
+  if (normResource === "sales_issues" || normResource === "sales-issues") {
+    return await checkSalesIssueDeletable(id)
   }
   if (normResource === "purchase_orders") {
     return await checkPurchaseOrderDeletable(id)

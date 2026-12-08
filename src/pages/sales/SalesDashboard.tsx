@@ -6,6 +6,7 @@ import { GlassCard } from "@/components/GlassCard"
 import { SubPageNav } from "@/components/SubPageNav"
 import { navSections, getSectionChildren } from "@/lib/nav-config"
 import { useErpStore } from "@/lib/erpStore"
+import { financeStore } from "@/lib/financeStore"
 import { listSalesIssues, type SalesIssue } from "@/lib/salesIssuesApi"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useAuthStore } from "@/lib/authStore"
@@ -64,6 +65,7 @@ export default function SalesDashboard() {
     setSalesLoading(true)
     void erp.loadSalesData(true)
     void erp.loadInventoryData(true)
+    void financeStore.loadFromApi()
     listSalesIssues(params)
       .then((result: any) => {
         const rows = Array.isArray(result) ? result : Array.isArray(result?.rows) ? result.rows : []

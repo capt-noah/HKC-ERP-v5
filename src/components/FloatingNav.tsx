@@ -18,11 +18,14 @@ import {
   LogOut,
   Sliders,
   ShieldAlert,
+  TrendingUp,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { useAuthStore, normalizeRole } from "@/lib/authStore"
 import { useErpStore } from "@/lib/erpStore"
 import { useDeletionStore } from "@/lib/deletionStore"
+import { fetchTransactionNotifications, type DailyReportTransaction } from "@/lib/dailyReportApi"
+import { getCategoryLabel } from "@/lib/pdfReportExport"
 import { isExportWarehouse } from "@/lib/warehouses"
 import type { Role } from "@/lib/authStore"
 
@@ -85,22 +88,70 @@ export function FloatingNav({
     setShowNotifications(false)
   }, [location.pathname])
 
-  const [dismissedNotificationIds, setDismissedNotificationIds] = useState<string[]>([])
-  const [readNotificationIds, setReadNotificationIds] = useState<string[]>([])
-
   const userRoles = (user?.roles || ((user as any)?.role ? [(user as any).role] : [])).map(normalizeRole)
   const isSuperAdmin = userRoles.includes("superadmin")
   const userWarehouseIds = (user?.warehouse_ids || ((user as any)?.warehouse_id ? [(user as any).warehouse_id] : [])).map((id: string) => String(id).toUpperCase())
 
+  const notifStorageSuffix = user?.id || user?.username || "admin"
+  const [dismissedNotificationIds, setDismissedNotificationIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(`hkc_notif_dismissed_${notifStorageSuffix}`)
+      return raw ? JSON.parse(raw) : []
+    } catch {
+      return []
+    }
+  })
+  const [readNotificationIds, setReadNotificationIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(`hkc_notif_read_${notifStorageSuffix}`)
+      return raw ? JSON.parse(raw) : []
+    } catch {
+      return []
+    }
+  })
+  const [txNotifications, setTxNotifications] = useState<DailyReportTransaction[]>([])
+
   const { requests: deletionRequests, fetchRequests: fetchDeletionRequests } = useDeletionStore()
 
   useEffect(() => {
-    if (isSuperAdmin) {
-      fetchDeletionRequests()
-    }
-  }, [isSuperAdmin, fetchDeletionRequests])
+    try {
+      localStorage.setItem(`hkc_notif_dismissed_${notifStorageSuffix}`, JSON.stringify(dismissedNotificationIds))
+    } catch {}
+  }, [dismissedNotificationIds, notifStorageSuffix])
 
-  // Dynamic notifications for Super Admin (e.g. pending sales orders & deletion requests)
+  useEffect(() => {
+    try {
+      localStorage.setItem(`hkc_notif_read_${notifStorageSuffix}`, JSON.stringify(readNotificationIds))
+    } catch {}
+  }, [readNotificationIds, notifStorageSuffix])
+
+  useEffect(() => {
+    if (!isSuperAdmin) {
+      setTxNotifications([])
+      return
+    }
+    let cancelled = false
+    const loadAlerts = () => {
+      fetchDeletionRequests()
+      void erp.loadSalesData(true).catch(() => {})
+      fetchTransactionNotifications(20).then((rows) => {
+        if (!cancelled) setTxNotifications(rows)
+      }).catch(() => {})
+    }
+    loadAlerts()
+
+    // Poll every 20s & refresh on focus so Super Admin immediately sees new transactions
+    const interval = window.setInterval(loadAlerts, 20000)
+    const onFocus = () => loadAlerts()
+    window.addEventListener("focus", onFocus)
+    return () => {
+      cancelled = true
+      window.clearInterval(interval)
+      window.removeEventListener("focus", onFocus)
+    }
+  }, [isSuperAdmin, fetchDeletionRequests, location.pathname])
+
+  // Dynamic notifications for Super Admin (pending approvals, deletions, and inventory/sales transactions)
   const notifications = useMemo(() => {
     if (!isSuperAdmin) return []
     const soList = salesOrders
@@ -119,6 +170,7 @@ export function FloatingNav({
         unread: !readNotificationIds.includes(so.id),
         orderId: so.id,
         targetUrl: "/admin?tab=approvals",
+        actionLabel: "Review in Approvals",
       }))
 
     const delList = (deletionRequests || [])
@@ -134,10 +186,32 @@ export function FloatingNav({
         unread: !readNotificationIds.includes(r.id),
         orderId: r.id,
         targetUrl: "/admin?tab=deletions",
+        actionLabel: "Review Request",
       }))
 
-    return [...delList, ...soList]
-  }, [isSuperAdmin, salesOrders, deletionRequests, dismissedNotificationIds, readNotificationIds])
+    const txList = (txNotifications || [])
+      .filter((tx) => !dismissedNotificationIds.includes(`TX-${tx.id}`))
+      .map((tx) => {
+        const notifId = `TX-${tx.id}`
+        const isSold = tx.category === "SOLD"
+        const isQuarantine = tx.category === "QUARANTINE"
+        const sign = tx.signedQuantity >= 0 ? "+" : ""
+        return {
+          id: notifId,
+          title: `${getCategoryLabel(tx.category)}: ${tx.productName}`,
+          desc: `${sign}${Number(tx.signedQuantity || 0).toLocaleString()} ${tx.unit} • ${tx.warehouseCode}${tx.party ? ` • ${tx.party}` : ""}${tx.fsNo ? ` • FS-${tx.fsNo}` : ""}`,
+          time: `${tx.date} ${new Date(tx.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`,
+          type: isSold ? "info" : isQuarantine ? "deletion" : "success",
+          icon: isSold ? TrendingUp : isQuarantine ? ShieldAlert : Package,
+          unread: !readNotificationIds.includes(notifId),
+          orderId: tx.id,
+          targetUrl: `/admin?tab=daily-report&tx=${encodeURIComponent(tx.id)}`,
+          actionLabel: "Open in Daily Report",
+        }
+      })
+
+    return [...delList, ...soList, ...txList]
+  }, [isSuperAdmin, salesOrders, deletionRequests, txNotifications, dismissedNotificationIds, readNotificationIds])
 
   // Export hub access: true if superadmin, or if no specific warehouse restriction is set, or if any assigned warehouse is an export warehouse
   const hasWH1Access = isSuperAdmin || userWarehouseIds.length === 0 || userWarehouseIds.some(id => isExportWarehouse(id))
@@ -165,7 +239,10 @@ export function FloatingNav({
     )
   }
 
-  const handleNotificationClick = (targetUrl?: string) => {
+  const handleNotificationClick = (notifId?: string, targetUrl?: string) => {
+    if (notifId) {
+      setReadNotificationIds((prev) => (prev.includes(notifId) ? prev : [...prev, notifId]))
+    }
     setShowNotifications(false)
     navigate(targetUrl || "/admin?tab=approvals")
   }
@@ -318,140 +395,144 @@ export function FloatingNav({
             >
               {rightActions ?? (
                 <div className="flex items-center gap-1.5 sm:gap-2 relative">
-                  {/* Notification Bell */}
-                  <button
-                    onClick={() => setShowNotifications(!showNotifications)}
-                    className={cn(
-                      "size-8 sm:size-9 rounded-full flex items-center justify-center transition-all duration-300 relative border hover:scale-105 active:scale-95 cursor-pointer",
-                      showNotifications 
-                        ? "bg-black text-white border-black" 
-                        : isDark
-                          ? "hover:bg-white/10 text-zinc-300 border-white/10"
-                          : "hover:bg-black/5 text-[#505054] border-black/5 bg-white/40"
-                    )}
-                    title={unreadCount > 0 ? `${unreadCount} unread notifications` : "Notifications"}
-                  >
-                    <Bell className="size-4 sm:size-[18px] relative z-10" />
-                    {unreadCount > 0 && (
-                      <span className="absolute -top-1 -right-1 min-w-[17px] sm:min-w-[19px] h-[17px] sm:h-[19px] px-1 bg-red-600 text-white text-[9px] sm:text-[10px] font-black rounded-full flex items-center justify-center border-2 border-white dark:border-zinc-900 shadow-md animate-pulse z-20">
-                        {unreadCount}
-                      </span>
-                    )}
-                  </button>
-
-                  {/* Dropdown Floating Card Popover */}
-                  {showNotifications && (
+                  {/* Notification Bell (Super Admin role only) */}
+                  {isSuperAdmin && (
                     <>
-                      <div 
-                        className="fixed inset-0 z-40 cursor-default" 
-                        onClick={() => setShowNotifications(false)} 
-                      />
-                      
-                      <div
-                        className="absolute right-0 top-11 z-50 w-72 sm:w-80 rounded-3xl border border-zinc-200/80 bg-white text-zinc-900 p-4 sm:p-5 shadow-2xl text-left overflow-hidden max-w-[calc(100vw-32px)]"
+                      <button
+                        onClick={() => setShowNotifications(!showNotifications)}
+                        className={cn(
+                          "size-8 sm:size-9 rounded-full flex items-center justify-center transition-all duration-300 relative border hover:scale-105 active:scale-95 cursor-pointer",
+                          showNotifications 
+                            ? "bg-black text-white border-black" 
+                            : isDark
+                              ? "hover:bg-white/10 text-zinc-300 border-white/10"
+                              : "hover:bg-black/5 text-[#505054] border-black/5 bg-white/40"
+                        )}
+                        title={unreadCount > 0 ? `${unreadCount} unread notifications` : "Notifications"}
                       >
-                          <div className="flex items-center justify-between pb-3 border-b border-zinc-100 mb-3.5">
-                            <div className="flex items-center gap-1.5">
-                              <h3 className="text-[10px] font-black tracking-wider text-zinc-800 uppercase">Alert Center</h3>
-                              {unreadCount > 0 && (
-                                <span className="text-[10px] bg-green-700 text-white px-1.5 py-0.5 rounded-full font-black leading-none">
-                                  {unreadCount} NEW
-                                </span>
-                              )}
-                            </div>
-                            
-                            <div className="flex items-center gap-2">
-                              {notifications.length > 0 && (
-                                <>
-                                  <button
-                                    onClick={handleMarkAllRead}
-                                    className="text-[10px] font-bold text-zinc-400 hover:text-zinc-900 transition-colors cursor-pointer"
-                                    title="Mark all as read"
-                                  >
-                                    Mark all read
-                                  </button>
-                                  <span className="text-zinc-200">|</span>
-                                  <button
-                                    onClick={handleClearAll}
-                                    className="text-[10px] font-bold text-zinc-400 hover:text-red-500 transition-colors cursor-pointer"
-                                    title="Clear all alerts"
-                                  >
-                                    Clear
-                                  </button>
-                                </>
-                              )}
-                            </div>
-                          </div>
+                        <Bell className="size-4 sm:size-[18px] relative z-10" />
+                        {unreadCount > 0 && (
+                          <span className="absolute -top-1 -right-1 min-w-[17px] sm:min-w-[19px] h-[17px] sm:h-[19px] px-1 bg-red-600 text-white text-[9px] sm:text-[10px] font-black rounded-full flex items-center justify-center border-2 border-white dark:border-zinc-900 shadow-md animate-pulse z-20">
+                            {unreadCount}
+                          </span>
+                        )}
+                      </button>
 
-                          <div className="flex flex-col gap-2 max-h-[290px] overflow-y-auto pr-0.5">
-                            {notifications.length > 0 ? (
-                              notifications.map((n) => {
-                                const IconComp = n.icon ?? Inbox
-                                return (
-                                  <div
-                                    key={n.id}
-                                    onClick={() => handleNotificationClick((n as any).targetUrl || n.orderId)}
-                                    className={cn(
-                                      "flex items-start gap-3 p-3 rounded-2xl border transition-all text-left relative group cursor-pointer",
-                                      n.unread
-                                        ? "bg-amber-50/60 border-amber-200/70 hover:bg-amber-50"
-                                        : "bg-transparent border-transparent opacity-85 hover:opacity-100 hover:bg-zinc-50"
-                                    )}
-                                  >
-                                    <div className={cn(
-                                      "size-8 rounded-full flex items-center justify-center shrink-0 border",
-                                      n.type === "approval" && "bg-amber-100 text-amber-800 border-amber-200",
-                                      n.type === "deletion" && "bg-rose-100 text-rose-800 border-rose-200",
-                                      n.type === "success" && "bg-emerald-50 text-emerald-600 border-emerald-100",
-                                      n.type === "info" && "bg-blue-50 text-blue-600 border-blue-100",
-                                      n.type === "calendar" && "bg-purple-50 text-purple-600 border-purple-100"
-                                    )}>
-                                      <IconComp className="size-4" />
-                                    </div>
-
-                                    <div className="flex-1 min-w-0 pr-4">
-                                      <h4 className="text-xs font-extrabold leading-tight tracking-tight text-zinc-900 flex items-center gap-1.5">
-                                        {n.title}
-                                        {n.unread && (
-                                          <span className="size-1.5 rounded-full bg-amber-600 shrink-0 animate-pulse" />
-                                        )}
-                                      </h4>
-                                      <p className="text-[10px] font-semibold text-zinc-600 leading-relaxed mt-0.5">
-                                        {n.desc}
-                                      </p>
-                                      <span className="text-[9px] font-mono font-bold text-zinc-400 block mt-1">
-                                        {n.time} • <span className="text-emerald-700 font-bold underline">Review in Approvals</span>
-                                      </span>
-                                    </div>
-
-                                    <div className="absolute right-2.5 top-2.5 opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1">
-                                      <button
-                                        onClick={(e) => {
-                                          e.stopPropagation()
-                                          handleToggleRead(n.id)
-                                        }}
-                                        className="p-1 rounded-lg hover:bg-zinc-100 text-zinc-400 hover:text-zinc-900 transition-colors"
-                                        title={n.unread ? "Mark as read" : "Mark as unread"}
-                                      >
-                                        <Check className={cn("size-3.5", !n.unread && "text-emerald-500")} />
-                                      </button>
-                                    </div>
-                                  </div>
-                                )
-                              })
-                            ) : (
-                              <div className="flex flex-col items-center justify-center py-10 text-center">
-                                <div className="size-11 rounded-full bg-zinc-50 flex items-center justify-center border border-zinc-100 mb-2.5">
-                                  <Inbox className="size-5 text-zinc-400" />
+                      {/* Dropdown Floating Card Popover */}
+                      {showNotifications && (
+                        <>
+                          <div 
+                            className="fixed inset-0 z-40 cursor-default" 
+                            onClick={() => setShowNotifications(false)} 
+                          />
+                          
+                          <div
+                            className="absolute right-0 top-11 z-50 w-72 sm:w-80 rounded-3xl border border-zinc-200/80 bg-white text-zinc-900 p-4 sm:p-5 shadow-2xl text-left overflow-hidden max-w-[calc(100vw-32px)]"
+                          >
+                              <div className="flex items-center justify-between pb-3 border-b border-zinc-100 mb-3.5">
+                                <div className="flex items-center gap-1.5">
+                                  <h3 className="text-[10px] font-black tracking-wider text-zinc-800 uppercase">Alert Center</h3>
+                                  {unreadCount > 0 && (
+                                    <span className="text-[10px] bg-green-700 text-white px-1.5 py-0.5 rounded-full font-black leading-none">
+                                      {unreadCount} NEW
+                                    </span>
+                                  )}
                                 </div>
-                                <p className="text-xs font-black text-zinc-800 tracking-tight">Inbox Clean</p>
-                                <p className="text-[10px] font-semibold text-zinc-400 mt-0.5">No alerts at this moment.</p>
+                                
+                                <div className="flex items-center gap-2">
+                                  {notifications.length > 0 && (
+                                    <>
+                                      <button
+                                        onClick={handleMarkAllRead}
+                                        className="text-[10px] font-bold text-zinc-400 hover:text-zinc-900 transition-colors cursor-pointer"
+                                        title="Mark all as read"
+                                      >
+                                        Mark all read
+                                      </button>
+                                      <span className="text-zinc-200">|</span>
+                                      <button
+                                        onClick={handleClearAll}
+                                        className="text-[10px] font-bold text-zinc-400 hover:text-red-500 transition-colors cursor-pointer"
+                                        title="Clear all alerts"
+                                      >
+                                        Clear
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
                               </div>
-                            )}
-                          </div>
-                        </div>
-                      </>
-                    )}
+
+                              <div className="flex flex-col gap-2 max-h-[290px] overflow-y-auto pr-0.5">
+                                {notifications.length > 0 ? (
+                                  notifications.map((n) => {
+                                    const IconComp = n.icon ?? Inbox
+                                    return (
+                                      <div
+                                        key={n.id}
+                                        onClick={() => handleNotificationClick(n.id, (n as any).targetUrl || n.orderId)}
+                                        className={cn(
+                                          "flex items-start gap-3 p-3 rounded-2xl border transition-all text-left relative group cursor-pointer",
+                                          n.unread
+                                            ? "bg-amber-50/60 border-amber-200/70 hover:bg-amber-50"
+                                            : "bg-transparent border-transparent opacity-85 hover:opacity-100 hover:bg-zinc-50"
+                                        )}
+                                      >
+                                        <div className={cn(
+                                          "size-8 rounded-full flex items-center justify-center shrink-0 border",
+                                          n.type === "approval" && "bg-amber-100 text-amber-800 border-amber-200",
+                                          n.type === "deletion" && "bg-rose-100 text-rose-800 border-rose-200",
+                                          n.type === "success" && "bg-emerald-50 text-emerald-600 border-emerald-100",
+                                          n.type === "info" && "bg-blue-50 text-blue-600 border-blue-100",
+                                          n.type === "calendar" && "bg-purple-50 text-purple-600 border-purple-100"
+                                        )}>
+                                          <IconComp className="size-4" />
+                                        </div>
+
+                                        <div className="flex-1 min-w-0 pr-4">
+                                          <h4 className="text-xs font-extrabold leading-tight tracking-tight text-zinc-900 flex items-center gap-1.5">
+                                            <span className="truncate">{n.title}</span>
+                                            {n.unread && (
+                                              <span className="size-1.5 rounded-full bg-amber-600 shrink-0 animate-pulse" />
+                                            )}
+                                          </h4>
+                                          <p className="text-[10px] font-semibold text-zinc-600 leading-relaxed mt-0.5">
+                                            {n.desc}
+                                          </p>
+                                          <span className="text-[9px] font-mono font-bold text-zinc-400 block mt-1">
+                                            {n.time} • <span className="text-emerald-700 font-bold underline">{(n as any).actionLabel || "Review in Approvals"}</span>
+                                          </span>
+                                        </div>
+
+                                        <div className="absolute right-2.5 top-2.5 opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1">
+                                          <button
+                                            onClick={(e) => {
+                                              e.stopPropagation()
+                                              handleToggleRead(n.id)
+                                            }}
+                                            className="p-1 rounded-lg hover:bg-zinc-100 text-zinc-400 hover:text-zinc-900 transition-colors"
+                                            title={n.unread ? "Mark as read" : "Mark as unread"}
+                                          >
+                                            <Check className={cn("size-3.5", !n.unread && "text-emerald-500")} />
+                                          </button>
+                                        </div>
+                                      </div>
+                                    )
+                                  })
+                                ) : (
+                                  <div className="flex flex-col items-center justify-center py-10 text-center">
+                                    <div className="size-11 rounded-full bg-zinc-50 flex items-center justify-center border border-zinc-100 mb-2.5">
+                                      <Inbox className="size-5 text-zinc-400" />
+                                    </div>
+                                    <p className="text-xs font-black text-zinc-800 tracking-tight">Inbox Clean</p>
+                                    <p className="text-[10px] font-semibold text-zinc-400 mt-0.5">No alerts at this moment.</p>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          </>
+                        )}
+                    </>
+                  )}
 
                   {/* Profile Avatar Button (hidden on mobile if drawer handles it or visible) */}
                   <button

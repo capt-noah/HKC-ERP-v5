@@ -48,7 +48,9 @@ import StockBinCardPrintModal from "@/components/stock/StockBinCardPrintModal"
 import WH1ReceivingVoucherPrintModal from "@/components/stock/WH1ReceivingVoucherPrintModal"
 import WH1ChildMovementLedger from "@/components/stock/WH1ChildMovementLedger"
 import VeterinaryExportModal from "@/components/sales/VeterinaryExportModal"
+import PharmaSupplierPdfModal from "@/components/stock/PharmaSupplierPdfModal"
 import WH1AddMovementModal from "@/components/stock/WH1AddMovementModal"
+import { SupplierSelector } from "@/components/stock/SupplierSelector"
 import { getExpiryStatus, getExpiringItemsSummary } from "@/lib/expiryUtils"
 
 const packagingUnits = ["Box", "Bottle", "Vial", "Sachet"]
@@ -59,6 +61,7 @@ interface StockEditForm {
   sku: string
   voucherNo?: string
   customer?: string
+  supplierName?: string
   plateNumber?: string
   dosage?: string
   shelfNo?: string
@@ -166,6 +169,12 @@ export default function StockProducts() {
   }, [hasCommercialStoreAccess, activeTab])
 
   const [searchQuery, setSearchQuery] = useState(initialSearch)
+  useEffect(() => {
+    const paramSearch = searchParams.get("search")
+    if (paramSearch !== null && paramSearch !== searchQuery) {
+      setSearchQuery(paramSearch)
+    }
+  }, [searchParams])
   const [expiryFilter, setExpiryFilter] = useState<string>("ALL")
   
   useEffect(() => {
@@ -223,6 +232,7 @@ export default function StockProducts() {
   const [editSubEntryNotes, setEditSubEntryNotes] = useState("")
   const [isSavingSubEdit, setIsSavingSubEdit] = useState(false)
   const [showEditParentSupplierDropdown, setShowEditParentSupplierDropdown] = useState(false)
+  const [editSaveSupplierToRegistry, setEditSaveSupplierToRegistry] = useState(false)
   const [deletingSubEntry, setDeletingSubEntry] = useState<{ product: Product; entry: WH1Entry } | null>(null)
   const [isDeletingSubEntry, setIsDeletingSubEntry] = useState(false)
 
@@ -251,6 +261,7 @@ export default function StockProducts() {
 
   // Regulatory Veterinary Export Modal State
   const [isExportModalOpen, setIsExportModalOpen] = useState(false)
+  const [isSupplierPdfModalOpen, setIsSupplierPdfModalOpen] = useState(false)
 
   // Edit/Delete Product state
   const [editingProduct, setEditingProduct] = useState<Product | null>(null)
@@ -260,6 +271,7 @@ export default function StockProducts() {
     sku: "",
     voucherNo: "",
     customer: "",
+    supplierName: "",
     plateNumber: "",
     dosage: "",
     shelfNo: "",
@@ -422,9 +434,10 @@ export default function StockProducts() {
       const dosage = (prod.dosage || "").toLowerCase()
       const shelfNo = (prod.shelfNo || "").toLowerCase()
       const batch = (prod.batch || "").toLowerCase()
+      const supplier = (prod.supplierName || (prod as any).supplier_name || prod.customer || "").toLowerCase()
       const q = searchQuery.toLowerCase()
 
-      const matchesSearch = name.includes(q) || sku.includes(q) || dosage.includes(q) || shelfNo.includes(q) || batch.includes(q)
+      const matchesSearch = name.includes(q) || sku.includes(q) || dosage.includes(q) || shelfNo.includes(q) || batch.includes(q) || supplier.includes(q)
       const sb = Array.isArray(prod.stockBreakdown) && prod.stockBreakdown.length > 0
         ? prod.stockBreakdown
         : [{ warehouse: prod.warehouse || "WH1", qty: prod.quantity || 0 }]
@@ -586,19 +599,23 @@ export default function StockProducts() {
 
     setIsSavingAdd(true)
     try {
-      if (saveSupplierToRegistry && addCustomer.trim()) {
-        const suppName = addCustomer.trim()
-        const existingSupp = erp.getSuppliers().find((s) => (s?.name || "").toLowerCase() === suppName.toLowerCase())
-        if (!existingSupp) {
-          await erp.addSupplier({
+      let resolvedSupplierId: string | undefined = undefined
+      const trimmedSuppName = addCustomer.trim()
+      if (trimmedSuppName) {
+        const existingSupp = erp.getSuppliers().find((s) => (s?.name || "").toLowerCase() === trimmedSuppName.toLowerCase())
+        if (existingSupp) {
+          resolvedSupplierId = existingSupp.id
+        } else if (saveSupplierToRegistry) {
+          const createdSupp = await erp.addSupplier({
             id: `SUP-${Date.now()}`,
-            name: suppName,
+            name: trimmedSuppName,
             country: "Ethiopia",
             city: "Addis Ababa",
             category: isWH1Form ? "Agricultural Producer / Union" : "Pharmaceutical Manufacturer / Importer",
             warehouseTarget: addWarehouse,
             status: "Active",
           })
+          resolvedSupplierId = createdSupp.id
         }
       }
 
@@ -656,7 +673,7 @@ export default function StockProducts() {
             batchNo: entryBatch || `BATCH-${Date.now().toString().slice(-4)}`,
             voucherNo: entryBatch ? `BATCH-${entryBatch}` : `RCV-${Date.now().toString().slice(-6)}`,
             type: "entry",
-            party: addCustomer.trim() || undefined,
+            party: trimmedSuppName || selectedExistingProduct.supplierName || undefined,
             mfgDate: addMfgDate || undefined,
             expiryDate: addExpDate || "",
             qtyReceived: addTotalQuantity,
@@ -667,6 +684,17 @@ export default function StockProducts() {
             remark: `Intake: +${addTotalQuantity} units (${addedCartons} ctns @ ${packSize}/pk)${addNotes.trim() ? ` - ${addNotes.trim()}` : ""}`,
           }
           const { entry: createdBinEntry } = await erp.addBinCardEntry(selectedExistingProduct.id, binEntryPayload)
+
+          if (trimmedSuppName && !selectedExistingProduct.supplierName) {
+            try {
+              await erp.updateProductDetails(selectedExistingProduct.id, {
+                supplierName: trimmedSuppName,
+                supplierId: resolvedSupplierId,
+              })
+            } catch (suppErr) {
+              console.warn("Failed to backfill parent pharma supplier:", suppErr)
+            }
+          }
 
           // Automatically record GL stock intake in General Ledger
           try {
@@ -763,14 +791,15 @@ export default function StockProducts() {
             balance: addTotalQuantity,
             mfgDate: isWH1Form ? undefined : (addMfgDate || undefined),
             expiryDate: addExpDate,
-            party: addCustomer.trim() || undefined,
+            party: trimmedSuppName || undefined,
             unitPrice: parsedUnitCost,
             sellingPrice: parsedSellingPrice > 0 ? parsedSellingPrice : undefined,
             remark: addNotes.trim() || "Initial Stock Registration",
             createdAt: now,
           }] : [],
           origin: "",
-          supplierName: "",
+          supplierId: resolvedSupplierId,
+          supplierName: trimmedSuppName || "",
           itemRegistrationStatus: "Active",
           approvalStatus: "Approved",
           createdDate: now,
@@ -1047,17 +1076,23 @@ export default function StockProducts() {
   const openEditProduct = (product: Product) => {
     setEditingProduct(product)
     setShowEditParentSupplierDropdown(false)
+    setEditSaveSupplierToRegistry(false)
     const whRecord = allWarehouses.find(
       (w) => w.id === product.warehouse || w.code === product.warehouse || w.name === product.warehouse
     )
     const resolvedWarehouse = whRecord?.id || product.warehouse || (isWH1(product.warehouse) ? "WH1" : "WH2")
     const isWh1 = isWH1(resolvedWarehouse)
+    const fallbackPharmaSupp = product.supplierName
+      || (product as any).supplier_name
+      || product.binCardEntries?.find((e) => e.type === "entry" && e.party && !/^(supplier arrival|internal transfer)$/i.test(e.party.trim()))?.party
+      || ""
 
     setEditForm({
       name: product.name,
       sku: product.sku,
       voucherNo: product.voucherNo || (product.wh1Entries?.[0]?.voucherNo || ""),
       customer: product.customer || (product.wh1Entries?.[0]?.customer || ""),
+      supplierName: isWh1 ? (product.supplierName || product.customer || "") : fallbackPharmaSupp,
       plateNumber: product.plateNumber || (product.wh1Entries?.[0]?.plateNumber || ""),
       dosage: product.dosage || (product as any).strength || (product as any).dosage_form || "",
       shelfNo: product.shelfNo || (product as any).shelf_number || (product as any).shelf_no || "",
@@ -1160,11 +1195,33 @@ export default function StockProducts() {
 
     setIsSavingEdit(true)
     try {
+      const targetSuppName = isWh1 ? (customer || "") : (editForm.supplierName?.trim() || "")
+      let resolvedSupplierId: string | undefined = undefined
+      if (targetSuppName) {
+        const existingSupp = erp.getSuppliers().find((s) => (s?.name || "").toLowerCase() === targetSuppName.toLowerCase())
+        if (existingSupp) {
+          resolvedSupplierId = existingSupp.id
+        } else if (!isWh1 && editSaveSupplierToRegistry) {
+          const createdSupp = await erp.addSupplier({
+            id: `SUP-${Date.now()}`,
+            name: targetSuppName,
+            country: "Ethiopia",
+            city: "Addis Ababa",
+            category: "Pharmaceutical Manufacturer / Importer",
+            warehouseTarget: warehouse,
+            status: "Active",
+          })
+          resolvedSupplierId = createdSupp.id
+        }
+      }
+
       const saved = await erp.updateProductDetails(editingProduct.id, {
         name,
         sku,
         voucherNo,
         customer,
+        supplierId: resolvedSupplierId,
+        supplierName: targetSuppName,
         plateNumber,
         dosage,
         shelfNo,
@@ -1359,6 +1416,16 @@ export default function StockProducts() {
                       },
                     ]}
                     actions={[
+                      ...(hasCommercialStoreAccess
+                        ? [
+                            {
+                              label: "Supplier Report (PDF)",
+                              onClick: () => setIsSupplierPdfModalOpen(true),
+                              icon: <Download className="size-4" />,
+                              variant: "secondary" as const,
+                            },
+                          ]
+                        : []),
                       {
                         label: "Regulatory Export",
                         onClick: () => setIsExportModalOpen(true),
@@ -1483,6 +1550,11 @@ export default function StockProducts() {
                                         )
                                       )}
                                     </div>
+                                    {!isWH1Item && prod.supplierName && (
+                                      <div className="text-[10px] font-semibold text-zinc-500 mt-0.5 truncate">
+                                        Supplier: <span className="text-zinc-700 font-bold">{prod.supplierName}</span>
+                                      </div>
+                                    )}
                                   </td>
 
                                   {/* Warehouse Badge */}
@@ -1735,6 +1807,11 @@ export default function StockProducts() {
                                       </span>
                                     )}
                                   </div>
+                                  {prod.supplierName && (
+                                    <div className="text-[10px] font-semibold text-zinc-500 mt-0.5 truncate">
+                                      Supplier: <span className="text-zinc-700 font-bold">{prod.supplierName}</span>
+                                    </div>
+                                  )}
                                 </td>
 
                                 {/* Mfg Date */}
@@ -1972,6 +2049,19 @@ export default function StockProducts() {
                           className="h-11 w-full rounded-xl border border-zinc-200 px-3 text-xs" 
                         />
                       </label>
+                      <SupplierSelector
+                        label="Supplier"
+                        placeholder="Search or enter supplier..."
+                        value={editForm.supplierName || ""}
+                        onChange={(val) => updateEditForm({ supplierName: val })}
+                        suppliers={erp.getSuppliers()}
+                        extraSuggestions={[
+                          editingProduct.supplierName,
+                          ...(editingProduct.binCardEntries || []).filter((e) => e.type === "entry" && e.party).map((e) => e.party || ""),
+                        ]}
+                        saveToRegistry={editSaveSupplierToRegistry}
+                        onSaveToRegistryChange={setEditSaveSupplierToRegistry}
+                      />
                       <label className="space-y-1">
                         <span className="block text-[11px] font-black uppercase text-zinc-500">Batch Number</span>
                         <input value={editForm.batch} onChange={(e) => updateEditForm({ batch: e.target.value })} className="h-11 w-full rounded-xl border border-zinc-200 px-3 text-xs font-mono" />
@@ -2376,6 +2466,16 @@ export default function StockProducts() {
                             className="h-11 w-full rounded-xl border border-zinc-200 px-3 text-xs font-mono"
                           />
                         </label>
+                        <SupplierSelector
+                          label="Supplier"
+                          placeholder="Search or select supplier..."
+                          value={addCustomer}
+                          onChange={setAddCustomer}
+                          suppliers={erp.getSuppliers()}
+                          extraSuggestions={products.filter((p) => !isWH1(p.warehouse)).map((p) => p.supplierName)}
+                          saveToRegistry={saveSupplierToRegistry}
+                          onSaveToRegistryChange={setSaveSupplierToRegistry}
+                        />
                       </>
                     )}
 
@@ -3089,6 +3189,13 @@ export default function StockProducts() {
         products={products}
         salesIssues={[]}
         customers={erp.getCustomers()}
+      />
+
+      {/* MODAL: PHARMA SUPPLIER CATEGORIZATION PDF EXPORT */}
+      <PharmaSupplierPdfModal
+        isOpen={isSupplierPdfModalOpen}
+        onClose={() => setIsSupplierPdfModalOpen(false)}
+        defaultWarehouse={selectedWarehouse}
       />
 
       {/* MODAL: DELETE PRODUCT */}

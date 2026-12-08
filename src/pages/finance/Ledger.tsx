@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from "react"
+import { useSearchParams } from "react-router-dom"
 import { 
   Search, 
   Plus, 
@@ -48,15 +49,27 @@ export default function Ledger() {
   const { showToast } = useFeedback()
   const store = useFinanceStore()
   const isLoading = store.isLoading()
+  const [searchParams] = useSearchParams()
+  const tabParam = searchParams.get("tab")
+  const searchParam = searchParams.get("search") || ""
 
-  const [activeTab, setActiveTab] = useState<"Entries" | "Periods" | "Chart" | "Mappings">("Entries")
+  const initialLedgerTab: "Entries" | "Periods" | "Chart" | "Mappings" =
+    tabParam === "Chart" || tabParam === "chart"
+      ? "Chart"
+      : tabParam === "Periods" || tabParam === "periods"
+      ? "Periods"
+      : tabParam === "Mappings" || tabParam === "mappings"
+      ? "Mappings"
+      : "Entries"
+
+  const [activeTab, setActiveTab] = useState<"Entries" | "Periods" | "Chart" | "Mappings">(initialLedgerTab)
 
   // Store data
   const entries = store.getJournalEntries()
   const lines = store.getJournalEntryLines()
   const accounts = store.getAccounts()
 
-  const [searchEntries, setSearchEntries] = useState("")
+  const [searchEntries, setSearchEntries] = useState(() => (initialLedgerTab === "Entries" ? searchParam : ""))
   const [jeDateFilter, setJeDateFilter] = useState("ALL")
   const [jeCustomStart, setJeCustomStart] = useState("")
   const [jeCustomEnd, setJeCustomEnd] = useState("")
@@ -114,7 +127,23 @@ export default function Ledger() {
   ]
   
   // COA state
-  const [coaSearch, setCoaSearch] = useState("")
+  const [coaSearch, setCoaSearch] = useState(() => (initialLedgerTab === "Chart" ? searchParam : ""))
+
+  useEffect(() => {
+    const q = searchParams.get("search")
+    const t = searchParams.get("tab")
+    if (t === "Chart" || t === "chart") {
+      setActiveTab("Chart")
+      if (q !== null) setCoaSearch(q)
+    } else if (t === "Periods" || t === "periods") {
+      setActiveTab("Periods")
+    } else if (t === "Mappings" || t === "mappings") {
+      setActiveTab("Mappings")
+    } else if (t === "Entries" || t === "entries" || q !== null) {
+      setActiveTab("Entries")
+      if (q !== null) setSearchEntries(q)
+    }
+  }, [searchParams])
   const [expandedNodes, setExpandedNodes] = useState<Record<string, boolean>>({
     Asset: true,
     Liability: true,

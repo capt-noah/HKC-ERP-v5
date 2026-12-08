@@ -16,6 +16,8 @@ import {
   Filter,
 } from "lucide-react"
 import { useDeletionStore, type DeletionRequest } from "@/lib/deletionStore"
+import { useErpStore } from "@/lib/erpStore"
+import { financeStore } from "@/lib/financeStore"
 import { useFeedback } from "@/context/FeedbackContext"
 import { GlassCard } from "@/components/GlassCard"
 import { LoadingDots } from "@/components/ui/LoadingDots"
@@ -23,6 +25,7 @@ import { cn } from "@/lib/utils"
 
 export function DeletionRequestsPanel() {
   const { requests, isLoading, fetchRequests, approve, reject } = useDeletionStore()
+  const erp = useErpStore()
   const { showToast } = useFeedback()
 
   const [statusFilter, setStatusFilter] = useState<string>("ALL")
@@ -80,6 +83,11 @@ export function DeletionRequestsPanel() {
     try {
       if (actionType === "approve") {
         const res = await approve(actionTarget.id)
+        await Promise.allSettled([
+          erp.loadSalesData(true),
+          erp.loadInventoryData(true),
+          financeStore.loadFromApi(true),
+        ])
         showToast(
           "Record Permanently Deleted",
           "success",
@@ -121,6 +129,7 @@ export function DeletionRequestsPanel() {
     if (norm === "export_products") return "Export Commodity"
     if (norm === "pharma_product_batches") return "Stock Batch"
     if (norm === "sales_orders") return "Sales Order"
+    if (norm === "sales_issues" || norm === "sales-issues") return "Sales Issue"
     if (norm === "purchase_orders") return "Purchase Order"
     return resType
   }
@@ -129,7 +138,7 @@ export function DeletionRequestsPanel() {
     <div className="space-y-6">
       {/* 1. Header & Metric Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <GlassCard className="p-4 flex items-center justify-between border-black/5 bg-white/70">
+        <GlassCard className="p-4 flex items-center justify-between border-black/5 bg-white/60">
           <div>
             <p className="text-[10px] font-black uppercase tracking-wider text-zinc-500">All Deletion Requests</p>
             <p className="text-2xl font-black text-zinc-950 mt-1">{counts.total}</p>
@@ -139,7 +148,7 @@ export function DeletionRequestsPanel() {
           </div>
         </GlassCard>
 
-        <GlassCard className="p-4 flex items-center justify-between border-amber-200 bg-amber-50/60">
+        <GlassCard className="p-4 flex items-center justify-between border-amber-200 bg-amber-50/50">
           <div>
             <p className="text-[10px] font-black uppercase tracking-wider text-amber-700">Awaiting Superadmin</p>
             <p className="text-2xl font-black text-amber-950 mt-1">{counts.pending}</p>
@@ -149,7 +158,7 @@ export function DeletionRequestsPanel() {
           </div>
         </GlassCard>
 
-        <GlassCard className="p-4 flex items-center justify-between border-emerald-200 bg-emerald-50/60">
+        <GlassCard className="p-4 flex items-center justify-between border-emerald-200 bg-emerald-50/50">
           <div>
             <p className="text-[10px] font-black uppercase tracking-wider text-emerald-700">Executed & Purged</p>
             <p className="text-2xl font-black text-emerald-950 mt-1">{counts.executed}</p>
@@ -159,7 +168,7 @@ export function DeletionRequestsPanel() {
           </div>
         </GlassCard>
 
-        <GlassCard className="p-4 flex items-center justify-between border-rose-200 bg-rose-50/60">
+        <GlassCard className="p-4 flex items-center justify-between border-rose-200 bg-rose-50/50">
           <div>
             <p className="text-[10px] font-black uppercase tracking-wider text-rose-700">Rejected Requests</p>
             <p className="text-2xl font-black text-rose-950 mt-1">{counts.rejected}</p>

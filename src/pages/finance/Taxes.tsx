@@ -39,13 +39,22 @@ import {
 } from "@/core/hr/payrollEngine"
 import { cn } from "@/lib/utils"
 
-const TAX_TYPES: TaxRule["type"][] = [
+const PRESET_TAX_TYPES = [
   "VAT/GST",
   "Withholding Tax (TDS)",
   "Turnover Tax (TOT)",
   "Customs Duty",
   "Exempt",
-]
+] as const
+
+const TAX_TYPES: TaxRule["type"][] = [...PRESET_TAX_TYPES]
+
+function syncRateLabelInName(name: string, nextRateStr: string): string {
+  const numeric = parseFloat(nextRateStr)
+  if (!name || isNaN(numeric)) return name
+  const formattedRate = Number.isInteger(numeric) ? String(numeric) : String(Number(numeric.toFixed(2)))
+  return name.replace(/\((\d+(?:\.\d+)?)%([^)]*)\)/g, `(${formattedRate}%$2)`)
+}
 
 const typeColorMap: Record<string, string> = {
   "VAT/GST": "bg-blue-100 text-blue-800 border-blue-200",
@@ -92,6 +101,7 @@ export default function Taxes() {
   const [addRuleName, setAddRuleName] = useState("")
   const [addRuleRate, setAddRuleRate] = useState("15")
   const [addRuleType, setAddRuleType] = useState<TaxRule["type"]>("VAT/GST")
+  const [addCustomTypeInput, setAddCustomTypeInput] = useState("")
   const [addRuleAccount, setAddRuleAccount] = useState("2000-05")
   const [addRuleInclusive, setAddRuleInclusive] = useState(false)
   const [addRuleDeduction, setAddRuleDeduction] = useState(false)
@@ -104,6 +114,7 @@ export default function Taxes() {
   const [editRuleName, setEditRuleName] = useState("")
   const [editRuleRate, setEditRuleRate] = useState("")
   const [editRuleType, setEditRuleType] = useState<TaxRule["type"]>("VAT/GST")
+  const [editCustomTypeInput, setEditCustomTypeInput] = useState("")
   const [editRuleAccount, setEditRuleAccount] = useState("")
   const [editRuleInclusive, setEditRuleInclusive] = useState(false)
   const [editRuleDeduction, setEditRuleDeduction] = useState(false)
@@ -113,11 +124,12 @@ export default function Taxes() {
   const handleAddRuleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
     const rate = parseFloat(addRuleRate)
+    const resolvedType = (addRuleType === "__CUSTOM__" ? addCustomTypeInput.trim() : addRuleType) || "VAT/GST"
     if (!addRuleName || isNaN(rate)) return
     finance.addTaxRule({
       name: addRuleName,
       ratePercent: rate,
-      type: addRuleType,
+      type: resolvedType,
       accountCode: addRuleAccount,
       isInclusive: addRuleInclusive,
       isDeduction: addRuleDeduction,
@@ -128,6 +140,8 @@ export default function Taxes() {
     setShowAddRuleModal(false)
     setAddRuleName("")
     setAddRuleRate("15")
+    setAddRuleType("VAT/GST")
+    setAddCustomTypeInput("")
     setAddRuleDescription("")
     showToast("Tax Rule Created", "success", `Tax rule '${addRuleName}' (${rate}%) created and active.`)
   }
@@ -136,7 +150,9 @@ export default function Taxes() {
     setEditingRule(rule)
     setEditRuleName(rule.name)
     setEditRuleRate(String(rule.ratePercent))
-    setEditRuleType(rule.type)
+    const isPreset = TAX_TYPES.includes(rule.type)
+    setEditRuleType(isPreset ? rule.type : "__CUSTOM__")
+    setEditCustomTypeInput(isPreset ? "" : String(rule.type || ""))
     setEditRuleAccount(rule.accountCode)
     setEditRuleInclusive(rule.isInclusive)
     setEditRuleDeduction(rule.isDeduction)
@@ -149,11 +165,12 @@ export default function Taxes() {
     e.preventDefault()
     if (!editingRule) return
     const rate = parseFloat(editRuleRate)
+    const resolvedType = (editRuleType === "__CUSTOM__" ? editCustomTypeInput.trim() : editRuleType) || editingRule.type
     if (!editRuleName || isNaN(rate)) return
     finance.updateTaxRule(editingRule.id, {
-      name: editRuleName,
+      name: syncRateLabelInName(editRuleName, editRuleRate),
       ratePercent: rate,
-      type: editRuleType,
+      type: resolvedType,
       accountCode: editRuleAccount,
       isInclusive: editRuleInclusive,
       isDeduction: editRuleDeduction,
@@ -162,7 +179,7 @@ export default function Taxes() {
     })
     setShowEditRuleModal(false)
     setEditingRule(null)
-    showToast("Tax Rule Updated", "success", `Tax rule '${editRuleName}' updated successfully.`)
+    showToast("Tax Rule Updated", "success", `Tax rule '${syncRateLabelInName(editRuleName, editRuleRate)}' updated successfully.`)
   }
 
   const handleDeleteRule = (id: string, name: string) => {
@@ -1219,12 +1236,23 @@ export default function Taxes() {
                   <label className="font-bold text-zinc-700 mb-1 block">Tax Type</label>
                   <select
                     value={addRuleType}
-                    onChange={(e) => setAddRuleType(e.target.value as any)}
+                    onChange={(e) => {
+                      const val = e.target.value as TaxRule["type"]
+                      setAddRuleType(val)
+                      if (val === "Withholding Tax (TDS)") {
+                        setAddRuleDeduction(true)
+                        setAddRuleAccount("1320-06-01")
+                      } else if (val !== "__CUSTOM__") {
+                        setAddRuleDeduction(false)
+                        if (addRuleAccount === "1320-06-01") setAddRuleAccount("2000-05")
+                      }
+                    }}
                     className="w-full p-2.5 rounded-xl border border-zinc-200 bg-zinc-50 font-semibold cursor-pointer"
                   >
                     {TAX_TYPES.map((t) => (
                       <option key={t} value={t}>{t}</option>
                     ))}
+                    <option value="__CUSTOM__">+ Custom Tax Type</option>
                   </select>
                 </div>
                 <div>
@@ -1232,7 +1260,11 @@ export default function Taxes() {
                   <input
                     type="number"
                     value={addRuleRate}
-                    onChange={(e) => setAddRuleRate(e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value
+                      setAddRuleRate(val)
+                      setAddRuleName((prev) => syncRateLabelInName(prev, val))
+                    }}
                     required
                     step="0.01"
                     min="0"
@@ -1242,6 +1274,19 @@ export default function Taxes() {
                   />
                 </div>
               </div>
+              {addRuleType === "__CUSTOM__" && (
+                <div>
+                  <label className="font-bold text-zinc-700 mb-1 block">Custom Tax Type Name</label>
+                  <input
+                    type="text"
+                    value={addCustomTypeInput}
+                    onChange={(e) => setAddCustomTypeInput(e.target.value)}
+                    required
+                    placeholder="e.g. Excise Tax, Municipal Levy"
+                    className="w-full p-2.5 rounded-xl border border-zinc-200 bg-zinc-50 font-semibold"
+                  />
+                </div>
+              )}
 
               <div className="space-y-1">
                 <label className="font-bold text-zinc-700 block">Linked GL Account (From Company COA)</label>
@@ -1352,6 +1397,7 @@ export default function Taxes() {
                     {TAX_TYPES.map((t) => (
                       <option key={t} value={t}>{t}</option>
                     ))}
+                    <option value="__CUSTOM__">+ Custom Tax Type</option>
                   </select>
                 </div>
                 <div>
@@ -1359,7 +1405,11 @@ export default function Taxes() {
                   <input
                     type="number"
                     value={editRuleRate}
-                    onChange={(e) => setEditRuleRate(e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value
+                      setEditRuleRate(val)
+                      setEditRuleName((prev) => syncRateLabelInName(prev, val))
+                    }}
                     required
                     step="0.01"
                     min="0"
@@ -1368,6 +1418,19 @@ export default function Taxes() {
                   />
                 </div>
               </div>
+              {editRuleType === "__CUSTOM__" && (
+                <div>
+                  <label className="font-bold text-zinc-700 mb-1 block">Custom Tax Type Name</label>
+                  <input
+                    type="text"
+                    value={editCustomTypeInput}
+                    onChange={(e) => setEditCustomTypeInput(e.target.value)}
+                    required
+                    placeholder="e.g. Excise Tax, Municipal Levy"
+                    className="w-full p-2.5 rounded-xl border border-zinc-200 bg-zinc-50 font-semibold"
+                  />
+                </div>
+              )}
 
               <div className="space-y-1">
                 <label className="font-bold text-zinc-700 block">Linked GL Account</label>

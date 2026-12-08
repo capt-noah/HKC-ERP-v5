@@ -523,6 +523,10 @@ export async function updateProduct(id, updates = {}) {
           syncSmClauses.push("selling_price = ?")
           syncSmVals.push(Number(normalized.selling_price))
         }
+        if (normalized.supplier_name !== undefined) {
+          syncSmClauses.push("party = ?")
+          syncSmVals.push(normalized.supplier_name ? String(normalized.supplier_name).trim() : null)
+        }
 
         if (syncSmClauses.length > 0) {
           syncSmVals.push(cleanId)

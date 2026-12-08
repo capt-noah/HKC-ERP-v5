@@ -5,6 +5,7 @@ import { validateStrongPassword, sanitizeUser } from "../modules/auth/authUtils.
 import { normalizeRole } from "../modules/auth/authMiddleware.js"
 import { pool } from "../db/client.js"
 import { unwrapRow } from "../db/dbUtils.js"
+import { checkSalesOrderDeletable, checkSalesIssueDeletable } from "../modules/governance/deletionGuardrails.js"
 import bcrypt from "bcryptjs"
 
 export const crudRouter = Router()
@@ -353,19 +354,41 @@ crudRouter.delete("/:resource/:id", async (req, res, next) => {
       return
     }
 
-    const protectedResources = [
+    const normResource = req.params.resource.toLowerCase()
+    const strictProtectedResources = [
       "pharma_products",
       "export_products",
       "pharma_product_batches",
       "export_warehouse_movements",
       "stock_movements",
-      "sales_orders",
       "purchase_orders",
     ]
     const userRoles = (req.user?.roles || (req.user?.role ? [req.user.role] : [])).map(normalizeRole)
     const isSuperadmin = userRoles.includes("superadmin")
 
-    if (protectedResources.includes(req.params.resource.toLowerCase()) && !isSuperadmin) {
+    if (normResource === "sales_orders") {
+      const eligibility = await checkSalesOrderDeletable(req.params.id)
+      if (!eligibility.canDelete) {
+        return res.status(403).json({
+          error: eligibility.reason,
+          isPermanentlyBlocked: true,
+        })
+      }
+      if (eligibility.requiresApproval && !isSuperadmin) {
+        return res.status(403).json({
+          error: "Direct deletion of Approved Sales Orders is restricted to Superadmin. Please submit a Deletion Request for approval.",
+          requiresApproval: true,
+        })
+      }
+    } else if (normResource === "sales_issues") {
+      const eligibility = await checkSalesIssueDeletable(req.params.id)
+      if (eligibility.requiresApproval && !isSuperadmin) {
+        return res.status(403).json({
+          error: "Direct deletion of a Posted Sales Issue reverses GL ledger and inventory and requires Superadmin approval. Please submit a Deletion Request.",
+          requiresApproval: true,
+        })
+      }
+    } else if (strictProtectedResources.includes(normResource) && !isSuperadmin) {
       return res.status(403).json({
         error: "Direct deletion of this record is restricted to Superadmin. Please submit a Deletion Request for approval.",
         requiresApproval: true,

@@ -40,6 +40,12 @@ import {
   deleteQuarantineRecord,
 } from "./quarantineLogic.js"
 
+import {
+  getDailyReportTransactions,
+  getTransactionNotifications,
+  getPharmaSupplierReport,
+} from "./inventoryReportLogic.js"
+
 export const inventoryService = {
   // Product Operations
   listProducts,
@@ -77,6 +83,11 @@ export const inventoryService = {
   createQuarantineRecord,
   updateQuarantineRecord,
   deleteQuarantineRecord,
+
+  // Reporting & Notifications
+  getDailyReportTransactions,
+  getTransactionNotifications,
+  getPharmaSupplierReport,
 }
 
 export default inventoryService

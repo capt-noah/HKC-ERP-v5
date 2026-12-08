@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from "react"
+import { useSearchParams } from "react-router-dom"
 import { 
   Plus, 
   CheckCircle2, 
@@ -131,7 +132,14 @@ export default function SalesOrders() {
   )
 
   // Search & Filter states for Sales Orders
-  const [soSearch, setSoSearch] = useState("")
+  const [searchParams] = useSearchParams()
+  const [soSearch, setSoSearch] = useState(() => searchParams.get("search") || "")
+  useEffect(() => {
+    const q = searchParams.get("search")
+    if (q !== null && q !== soSearch) {
+      setSoSearch(q)
+    }
+  }, [searchParams])
   const [soWhFilter, setSoWhFilter] = useState("ALL")
   const [soApprovalFilter, setSoApprovalFilter] = useState("ALL")
 
@@ -1474,6 +1482,14 @@ function resolveWarehouseCode(rawWh: string | undefined, warehousesList: Array<{
                     title="Edit Sales Order"
                   >
                     <Pencil className="size-3 text-zinc-700" /> Edit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeletingOrder(so)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 font-extrabold text-[11px] transition-all border border-rose-200/80 active:scale-95 shadow-2xs cursor-pointer"
+                    title="Delete Sales Order"
+                  >
+                    <Trash2 className="size-3 text-rose-600" /> Delete
                   </button>
                 </div>
               </td>

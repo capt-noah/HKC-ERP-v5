@@ -134,7 +134,12 @@ export async function approveDeletionRequest(requestId, adminUser) {
   }
 
   // Execute the safe cascading deletion
-  await drizzleDeleteRow({ resource: resDef, id: req.record_id })
+  const delRes = await drizzleDeleteRow({ resource: resDef, id: req.record_id })
+  if (delRes && Number(delRes.status || 200) >= 400) {
+    const err = new Error(delRes.body?.error || delRes.body?.message || `Failed to delete record '${req.record_id}'.`)
+    err.status = Number(delRes.status)
+    throw err
+  }
 
   const reviewerName = adminUser?.fullname || adminUser?.username || "Super Admin"
 

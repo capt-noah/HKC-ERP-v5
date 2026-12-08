@@ -42,6 +42,75 @@ function serializeJsonColumn(val) {
   }
 }
 
+function resolveSalesIssueAmounts(source, fallback = {}) {
+  const subtotal = Number(source?.subtotal_amount ?? source?.subtotal ?? fallback.subtotal ?? 0)
+  const vat_amount = Number(
+    source?.tax_amount !== undefined
+      ? source.tax_amount
+      : source?.vat_amount !== undefined
+        ? source.vat_amount
+        : fallback.vat_amount !== undefined
+          ? fallback.vat_amount
+          : 0
+  )
+  const vat_rate = Number(
+    source?.vat_rate !== undefined
+      ? source.vat_rate
+      : source?.tax_rate !== undefined
+        ? source.tax_rate
+        : fallback.vat_rate !== undefined
+          ? fallback.vat_rate
+          : vat_amount > 0 && subtotal > 0
+            ? Math.round((vat_amount / subtotal) * 10000) / 100
+            : 0
+  )
+  const rawWhtCandidate = source?.wht_amount ?? source?.whtAmount ?? fallback.wht_amount ?? 0
+  const apply_wht = Boolean(
+    source?.apply_wht !== undefined
+      ? Number(source.apply_wht) > 0 || source.apply_wht === true
+      : source?.applyWht !== undefined
+        ? Boolean(source.applyWht)
+        : fallback.apply_wht !== undefined
+          ? Boolean(fallback.apply_wht)
+          : Number(rawWhtCandidate) > 0
+  )
+  const wht_rate = apply_wht ? Number(source?.wht_rate ?? source?.whtRate ?? fallback.wht_rate ?? 0) : 0
+  const computedWht =
+    source?.wht_amount !== undefined
+      ? Number(source.wht_amount)
+      : source?.whtAmount !== undefined
+        ? Number(source.whtAmount)
+        : apply_wht && wht_rate > 0
+          ? Math.round(subtotal * (wht_rate / 100) * 100) / 100
+          : Number(fallback.wht_amount ?? 0)
+  const wht_amount = apply_wht ? Math.max(0, Math.round(computedWht * 100) / 100) : 0
+  const total_amount = Number(
+    source?.total_amount !== undefined
+      ? source.total_amount
+      : source?.totalAmount !== undefined
+        ? source.totalAmount
+        : Math.round((subtotal + vat_amount) * 100) / 100
+  )
+  const net_receivable = Number(
+    source?.net_receivable !== undefined && source?.net_receivable !== null
+      ? source.net_receivable
+      : source?.netReceivable !== undefined && source?.netReceivable !== null
+        ? source.netReceivable
+        : Math.max(0, Math.round((total_amount - wht_amount) * 100) / 100)
+  )
+  return {
+    subtotal,
+    vat_rate,
+    vat_amount,
+    tax_rule_id: source?.tax_rule_id ?? source?.taxRuleId ?? fallback.tax_rule_id ?? null,
+    apply_wht,
+    wht_rate,
+    wht_amount,
+    total_amount,
+    net_receivable,
+  }
+}
+
 // ── Service Logic ─────────────────────────────────────────────────────────────
 
 export async function listSalesIssues(query = {}) {
@@ -130,13 +199,15 @@ export async function listSalesIssues(query = {}) {
       const payment_type = issue.payment_type || issue.paymentType || issue.payment_method || issue.paymentMethod || "Cash"
       const status = issue.status || "Draft"
 
-      const subtotal = Number(issue.subtotal_amount || issue.subtotal || issueItems.reduce((s, i) => s + (i.amount || 0), 0) || 0)
-      const vat_amount = Number(issue.tax_amount !== undefined ? issue.tax_amount : (issue.vat_amount !== undefined ? issue.vat_amount : 0))
-      const vat_rate = Number(issue.vat_rate !== undefined ? issue.vat_rate : (issue.tax_rate !== undefined ? issue.tax_rate : (vat_amount > 0 && subtotal > 0 ? Math.round((vat_amount / subtotal) * 100) : 0)))
-      const total_amount = Number(issue.total_amount || issue.totalAmount || (subtotal + vat_amount) || 0)
+      const itemSubtotalFallback = issueItems.reduce((s, i) => s + (i.amount || 0), 0)
+      const calcAmounts = resolveSalesIssueAmounts(issue, { subtotal: itemSubtotalFallback })
+      const { subtotal, vat_amount, vat_rate, tax_rule_id, apply_wht, wht_rate, wht_amount, total_amount, net_receivable } = calcAmounts
       const total_quantity = Number(issue.total_quantity || issue.totalQuantity || issueItems.reduce((s, i) => s + (i.quantity || 0), 0) || 0)
-      const amount_paid = Number(issue.amount_paid || issue.amountPaid || 0)
-      const balance_due = Number(issue.balance_due || issue.balanceDue || Math.max(0, total_amount - amount_paid))
+      const isCash = payment_type.toString().toLowerCase() === "cash"
+      const amount_paid = Number(issue.amount_paid ?? issue.amountPaid ?? (isCash ? net_receivable : 0))
+      const balance_due = isCash
+        ? 0
+        : Number(issue.balance_due ?? issue.balanceDue ?? Math.max(0, net_receivable - amount_paid))
 
       return {
         ...issue,
@@ -164,16 +235,21 @@ export async function listSalesIssues(query = {}) {
         status,
         subtotal,
         subtotal_amount: subtotal,
+        tax_rule_id,
         vat_rate,
         vat_amount,
         tax_amount: vat_amount,
+        apply_wht,
+        wht_rate,
+        wht_amount,
+        net_receivable,
         total_amount,
         totalAmount: total_amount,
         total_quantity,
         totalQuantity: total_quantity,
         amount_paid,
         balance_due,
-        settlement_status: issue.settlement_status || (payment_type === "Cash" ? "Fully Settled" : (total_amount > 0 && amount_paid >= total_amount ? "Fully Settled" : amount_paid > 0 ? "Ongoing" : "Unpaid")),
+        settlement_status: issue.settlement_status || (isCash ? "Fully Settled" : (net_receivable > 0 && balance_due <= 0 ? "Fully Settled" : amount_paid > 0 ? "Ongoing" : "Unpaid")),
         created_by: issue.created_by || issue.createdBy || "System",
         items: issueItems,
         account_entries: issue.account_entries || issue.accountEntries || null,
@@ -318,7 +394,8 @@ export function resolveSalesGLAccounts({ warehouseId, items = [], isCredit = fal
   }
 
   const vatAccId = findAcc(getMappedCode("sales_vat_output", "2000-05"))
-  return { debitAccId, revenueAccId, inventoryAccId, cogsAccId, vatAccId }
+  const whtAccId = findAcc(getMappedCode("sales_wht_withheld", "1320-06-01"))
+  return { debitAccId, revenueAccId, inventoryAccId, cogsAccId, vatAccId, whtAccId }
 }
 
 export async function getSalesIssue(id) {
@@ -438,13 +515,15 @@ export async function getSalesIssue(id) {
     const payment_type = issue.payment_type || issue.paymentType || issue.payment_method || issue.paymentMethod || "Cash"
     const status = issue.status || "Draft"
 
-    const subtotal = Number(issue.subtotal_amount || issue.subtotal || items.reduce((s, i) => s + (i.amount || 0), 0) || 0)
-    const vat_amount = Number(issue.tax_amount !== undefined ? issue.tax_amount : (issue.vat_amount !== undefined ? issue.vat_amount : 0))
-    const vat_rate = Number(issue.vat_rate !== undefined ? issue.vat_rate : (issue.tax_rate !== undefined ? issue.tax_rate : (vat_amount > 0 && subtotal > 0 ? Math.round((vat_amount / subtotal) * 100) : 0)))
-    const total_amount = Number(issue.total_amount || issue.totalAmount || (subtotal + vat_amount) || 0)
+    const itemSubtotalFallback = items.reduce((s, i) => s + (i.amount || 0), 0)
+    const calcAmounts = resolveSalesIssueAmounts(issue, { subtotal: itemSubtotalFallback })
+    const { subtotal, vat_amount, vat_rate, tax_rule_id, apply_wht, wht_rate, wht_amount, total_amount, net_receivable } = calcAmounts
     const total_quantity = Number(issue.total_quantity || issue.totalQuantity || items.reduce((s, i) => s + (i.quantity || 0), 0) || 0)
-    const amount_paid = Number(issue.amount_paid || issue.amountPaid || 0)
-    const balance_due = Number(issue.balance_due || issue.balanceDue || Math.max(0, total_amount - amount_paid))
+    const isCash = payment_type.toString().toLowerCase() === "cash"
+    const amount_paid = Number(issue.amount_paid ?? issue.amountPaid ?? (isCash ? net_receivable : 0))
+    const balance_due = isCash
+      ? 0
+      : Number(issue.balance_due ?? issue.balanceDue ?? Math.max(0, net_receivable - amount_paid))
 
     return {
       status: 200,
@@ -474,16 +553,21 @@ export async function getSalesIssue(id) {
         status,
         subtotal,
         subtotal_amount: subtotal,
+        tax_rule_id,
         vat_rate,
         vat_amount,
         tax_amount: vat_amount,
+        apply_wht,
+        wht_rate,
+        wht_amount,
+        net_receivable,
         total_amount,
         totalAmount: total_amount,
         total_quantity,
         totalQuantity: total_quantity,
         amount_paid,
         balance_due,
-        settlement_status: issue.settlement_status || (payment_type === "Cash" ? "Fully Settled" : (total_amount > 0 && amount_paid >= total_amount ? "Fully Settled" : amount_paid > 0 ? "Ongoing" : "Unpaid")),
+        settlement_status: issue.settlement_status || (isCash ? "Fully Settled" : (net_receivable > 0 && balance_due <= 0 ? "Fully Settled" : amount_paid > 0 ? "Ongoing" : "Unpaid")),
         created_by: issue.created_by || issue.createdBy || "System",
         items,
         account_entries: issue.account_entries || issue.accountEntries || null,
@@ -495,6 +579,93 @@ export async function getSalesIssue(id) {
     console.warn("[sales_issues get exception]:", err?.message || err)
     return { status: 404, body: { error: `Sales issue '${id}' not found.` } }
   }
+}
+
+async function collectIssueFinanceLinks(conn, issueId, fsNo) {
+  const [invRows] = await conn.query(
+    "SELECT id, invoice_number FROM `invoices` WHERE id IN (?, ?) OR sales_issue_id IN (?, ?) OR fs_no IN (?, ?)",
+    [`INV-SI-${issueId}`, `INV-SI-${fsNo}`, issueId, fsNo, issueId, fsNo]
+  )
+  const invoiceIds = invRows.map((r) => String(r.id)).filter(Boolean)
+  const invoiceKeys = Array.from(
+    new Set(invRows.flatMap((r) => [r.id, r.invoice_number]).filter(Boolean).map(String))
+  )
+
+  let paymentIds = []
+  if (invoiceKeys.length > 0) {
+    const [payRows] = await conn.query(
+      "SELECT id FROM `payments` WHERE sales_issue_id IN (?, ?) OR linked_invoice_id IN (?) OR reference IN (?, ?)",
+      [issueId, fsNo, invoiceKeys, issueId, fsNo]
+    )
+    paymentIds = payRows.map((p) => String(p.id)).filter(Boolean)
+  } else {
+    const [payRows] = await conn.query(
+      "SELECT id FROM `payments` WHERE sales_issue_id IN (?, ?) OR reference IN (?, ?)",
+      [issueId, fsNo, issueId, fsNo]
+    )
+    paymentIds = payRows.map((p) => String(p.id)).filter(Boolean)
+  }
+
+  return { invoiceIds, invoiceKeys, paymentIds }
+}
+
+async function deleteIssueJournalEntries(conn, issueId, fsNo, invoiceKeys = [], paymentIds = []) {
+  const explicitJeIds = Array.from(
+    new Set(
+      [
+        `JE-SALE-${issueId}`,
+        `JE-SALE-${fsNo}`,
+        `JE-COGS-${issueId}`,
+        `JE-COGS-${fsNo}`,
+        ...invoiceKeys.flatMap((k) => [`JE-SALE-${k}`, `JE-COGS-${k}`]),
+        ...paymentIds.map((pid) => `JE-PAY-${pid}`),
+      ].filter(Boolean)
+    )
+  )
+  const sourceKeys = Array.from(new Set([issueId, fsNo, ...invoiceKeys, ...paymentIds].filter(Boolean)))
+  if (explicitJeIds.length === 0 && sourceKeys.length === 0) return
+
+  const [matchingJes] = await conn.query(
+    "SELECT id FROM `journal_entries` WHERE id IN (?) OR source_id IN (?)",
+    [explicitJeIds, sourceKeys]
+  )
+  const allJeIdsToDelete = Array.from(new Set([...explicitJeIds, ...matchingJes.map((j) => String(j.id))]))
+  if (allJeIdsToDelete.length === 0) return
+
+  await conn.query("DELETE FROM `journal_entry_lines` WHERE journal_entry_id IN (?)", [allJeIdsToDelete])
+  await conn.query("DELETE FROM `journal_entries` WHERE id IN (?)", [allJeIdsToDelete])
+}
+
+async function recalculateSalesOrderAfterIssueRemoval(conn, issue) {
+  const soId =
+    issue.sales_order_id ||
+    (issue.reference_no && String(issue.reference_no).startsWith("SO-") ? issue.reference_no : null)
+  if (!soId) return null
+
+  const [soRows] = await conn.query("SELECT id, amount FROM `sales_orders` WHERE id = ? LIMIT 1", [soId])
+  if (soRows.length === 0) return soId
+
+  const [remaining] = await conn.query(
+    "SELECT COALESCE(SUM(total_amount), 0) AS total_issued, COUNT(*) AS cnt FROM `sales_issues` WHERE (sales_order_id = ? OR reference_no = ?) AND id != ? AND UPPER(COALESCE(status, '')) != 'CANCELLED'",
+    [soId, soId, issue.id]
+  )
+  const remainingCount = Number(remaining[0]?.cnt || 0)
+  const remainingIssued = Number(remaining[0]?.total_issued || 0)
+  const orderAmount = Number(soRows[0].amount || 0)
+
+  if (remainingCount === 0) {
+    await conn.query(
+      "UPDATE `sales_orders` SET stage = 'Confirmed', delivery_status = 'Pending', delivered_amount = 0, billing_status = 'Unbilled', billed_amount = 0, updated_at = NOW(3) WHERE id = ?",
+      [soId]
+    )
+  } else {
+    const nextDelivery = orderAmount > 0 && remainingIssued >= orderAmount ? "Delivered" : "Partial"
+    await conn.query(
+      "UPDATE `sales_orders` SET stage = 'Issued', delivery_status = ?, delivered_amount = ?, updated_at = NOW(3) WHERE id = ?",
+      [nextDelivery, remainingIssued, soId]
+    )
+  }
+  return soId
 }
 
 async function reverseSalesIssuePosting(conn, issue) {
@@ -580,8 +751,8 @@ async function reverseSalesIssuePosting(conn, issue) {
       }
 
       await conn.query(
-        "DELETE FROM `stock_movements` WHERE reference_type = 'SALES_ISSUE' AND (reference_id = ? OR reference_id = ?)",
-        [issueId, fsNo]
+        "DELETE FROM `stock_movements` WHERE (reference_type = 'SALES_ISSUE' AND reference_id IN (?, ?)) OR id LIKE CONCAT('SM-SALE-', ?, '-%')",
+        [issueId, fsNo, issueId]
       )
     } else {
       // Fallback: restore from sales_issue_items directly
@@ -651,40 +822,112 @@ async function reverseSalesIssuePosting(conn, issue) {
     }
   }
 
-  // 2. Delete Journal Entries and Lines
-  const jeIds = [
-    `JE-SALE-${issueId}`,
-    `JE-SALE-${fsNo}`,
-    `JE-COGS-${issueId}`,
-    `JE-COGS-${fsNo}`,
-  ]
-  const [matchingJes] = await conn.query(
-    "SELECT id FROM `journal_entries` WHERE source_id IN (?, ?) OR id IN (?, ?, ?, ?)",
-    [issueId, fsNo, ...jeIds]
-  )
-  const allJeIdsToDelete = Array.from(new Set([...jeIds, ...matchingJes.map(j => j.id)]))
-  for (const jId of allJeIdsToDelete) {
-    await conn.query("DELETE FROM `journal_entries` WHERE id = ?", [jId])
-  }
+  // 2. Collect linked finance records & remove Sales/COGS/Payment Journal Entries and Lines
+  const { invoiceKeys, paymentIds } = await collectIssueFinanceLinks(conn, issueId, fsNo)
+  await deleteIssueJournalEntries(conn, issueId, fsNo, invoiceKeys, paymentIds)
 
-  // 3. Mark linked invoice as Cancelled
+  // 3. Mark linked invoice as Cancelled (for cancel action; deleteSalesIssue hard-deletes afterward)
   await conn.query(
     "UPDATE `invoices` SET status = 'Cancelled', balance_due = 0, updated_at = NOW(3) WHERE id IN (?, ?) OR sales_issue_id IN (?, ?) OR fs_no IN (?, ?)",
     [`INV-SI-${issueId}`, `INV-SI-${fsNo}`, issueId, fsNo, issueId, fsNo]
   )
 
-  // 4. Revert linked sales order if applicable
-  const soId = issue.sales_order_id || (issue.reference_no && String(issue.reference_no).startsWith("SO-") ? issue.reference_no : null)
-  if (soId) {
-    await conn.query(
-      "UPDATE `sales_orders` SET stage = 'Confirmed', delivery_status = 'Pending', delivered_amount = 0, updated_at = NOW(3) WHERE id = ?",
-      [soId]
+  // 4. Revert or recalculate linked sales order
+  await recalculateSalesOrderAfterIssueRemoval(conn, issue)
+}
+
+const FISCAL_FS_WIDTH = 8
+
+function formatFiscalFs(num, width = FISCAL_FS_WIDTH) {
+  return String(Math.max(1, num)).padStart(width, "0")
+}
+
+async function resolveUniqueFiscalFs(connOrPool, startNum) {
+  const [rows] = await connOrPool.query(
+    "SELECT TRIM(COALESCE(NULLIF(fs_no, ''), id)) AS fs_str FROM `sales_issues` WHERE TRIM(COALESCE(NULLIF(fs_no, ''), id)) REGEXP '^[0-9]{8}$'"
+  )
+  const existingSet = new Set(rows.map((r) => String(r.fs_str).trim()))
+  let candidate = Math.max(1, Number(startNum) || 1)
+  while (existingSet.has(formatFiscalFs(candidate))) {
+    candidate += 1
+  }
+  return formatFiscalFs(candidate)
+}
+
+export async function computeNextFiscalFsNo(connOrPool = pool) {
+  const [fiscalRows] = await connOrPool.query(
+    `SELECT
+      id,
+      TRIM(COALESCE(NULLIF(fs_no, ''), id)) AS fs_str,
+      DATE_FORMAT(sale_date, '%Y-%m-%d') AS sale_date_str,
+      created_at
+    FROM \`sales_issues\`
+    WHERE UPPER(COALESCE(status, '')) != 'CANCELLED'
+      AND TRIM(COALESCE(NULLIF(fs_no, ''), id)) REGEXP '^[0-9]{8}$'
+    ORDER BY sale_date DESC, created_at DESC, CAST(TRIM(COALESCE(NULLIF(fs_no, ''), id)) AS UNSIGNED) DESC
+    LIMIT 1`
+  )
+
+  if (fiscalRows.length === 0) {
+    const initial = await resolveUniqueFiscalFs(connOrPool, 1)
+    return {
+      nextFsNo: initial,
+      plainNextFsNo: initial,
+      lastFiscalFsNo: null,
+      lastSaleDate: null,
+      subsequentManualCount: 0,
+      format: "8-digit",
+    }
+  }
+
+  const lastRow = fiscalRows[0]
+  const lastFiscalFsNo = String(lastRow.fs_str).trim()
+  const lastNum = parseInt(lastFiscalFsNo, 10) || 0
+  const lastSaleDate = lastRow.sale_date_str || null
+  const lastCreatedAt = lastRow.created_at || null
+
+  let subsequentManualCount = 0
+  if (lastSaleDate && lastCreatedAt) {
+    const [manualRows] = await connOrPool.query(
+      `SELECT COUNT(*) AS cnt
+      FROM \`sales_issues\`
+      WHERE UPPER(COALESCE(status, '')) != 'CANCELLED'
+        AND TRIM(COALESCE(NULLIF(fs_no, ''), id)) NOT REGEXP '^[0-9]{8}$'
+        AND (
+          DATE(sale_date) > ?
+          OR (DATE(sale_date) = ? AND created_at > ?)
+        )`,
+      [lastSaleDate, lastSaleDate, lastCreatedAt]
     )
+    subsequentManualCount = Number(manualRows[0]?.cnt || 0)
+  }
+
+  const plainNextFsNo = await resolveUniqueFiscalFs(connOrPool, lastNum + 1)
+  const nextFsNo = await resolveUniqueFiscalFs(connOrPool, lastNum + subsequentManualCount + 1)
+
+  return {
+    nextFsNo,
+    plainNextFsNo,
+    lastFiscalFsNo,
+    lastSaleDate,
+    subsequentManualCount,
+    format: "8-digit",
+  }
+}
+
+export async function getNextFsNo() {
+  try {
+    const info = await computeNextFiscalFsNo(pool)
+    return { status: 200, body: info }
+  } catch (err) {
+    console.error("[getNextFsNo error]:", err)
+    return { status: 500, body: { error: "Failed to calculate next FS number", message: err.message } }
   }
 }
 
 export async function createSalesIssue(input, existingId = null, existingConn = null) {
-  const fs_no = input?.fs_no || input?.fsNo || input?.issue_number || input?.issueNumber || `FS-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`
+  const providedFs = String(input?.fs_no || input?.fsNo || input?.issue_number || input?.issueNumber || "").trim()
+  const fs_no = providedFs || (await computeNextFiscalFsNo(existingConn || pool)).nextFsNo
   const id = existingId || input?.id || fs_no
   const rawSalesOrderId = input?.sales_order_id || input?.salesOrderId || input?.salesOrder || null
   const rawReferenceNo = input?.reference_no || input?.referenceNo || ""
@@ -702,8 +945,19 @@ export async function createSalesIssue(input, existingId = null, existingConn = 
 
   const subtotal = input?.subtotal !== undefined ? Number(input.subtotal) : itemTotal
   const vat_rate = input?.vat_rate !== undefined ? Number(input.vat_rate) : (input?.tax_rate !== undefined ? Number(input.tax_rate) : 0)
-  const vat_amount = input?.vat_amount !== undefined ? Number(input.vat_amount) : (input?.tax_amount !== undefined ? Number(input.tax_amount) : (vat_rate > 0 ? Math.round(subtotal * (vat_rate / 100)) : 0))
-  const finalTotalAmount = input?.total_amount !== undefined ? Number(input.total_amount) : (subtotal + vat_amount)
+  const vat_amount = input?.vat_amount !== undefined ? Number(input.vat_amount) : (input?.tax_amount !== undefined ? Number(input.tax_amount) : (vat_rate > 0 ? Math.round(subtotal * (vat_rate / 100) * 100) / 100 : 0))
+  const finalTotalAmount = input?.total_amount !== undefined ? Number(input.total_amount) : Math.round((subtotal + vat_amount) * 100) / 100
+  const tax_rule_id = input?.tax_rule_id ?? input?.taxRuleId ?? null
+  const apply_wht = Boolean(input?.apply_wht ?? input?.applyWht ?? Number(input?.wht_amount ?? input?.whtAmount ?? 0) > 0)
+  const wht_rate = apply_wht ? Number(input?.wht_rate ?? input?.whtRate ?? 0) : 0
+  const wht_amount = apply_wht
+    ? Math.max(0, Math.round(Number(input?.wht_amount ?? input?.whtAmount ?? (subtotal * (wht_rate / 100))) * 100) / 100)
+    : 0
+  const net_receivable = Math.max(0, Math.round((input?.net_receivable ?? input?.netReceivable ?? (finalTotalAmount - wht_amount)) * 100) / 100)
+  const isCash = payment_type.toString().toLowerCase() === "cash"
+  const initAmountPaid = isCash ? net_receivable : Number(input?.amount_paid ?? 0)
+  const initBalanceDue = isCash ? 0 : Math.max(0, Math.round((net_receivable - initAmountPaid) * 100) / 100)
+  const initSettlement = isCash ? "Fully Settled" : (net_receivable > 0 && initBalanceDue <= 0 ? "Fully Settled" : initAmountPaid > 0 ? "Ongoing" : "Unpaid")
 
   const doc = {
     ...input,
@@ -727,8 +981,16 @@ export async function createSalesIssue(input, existingId = null, existingConn = 
     items,
     total_quantity,
     subtotal,
+    tax_rule_id,
     vat_rate,
     vat_amount,
+    apply_wht,
+    wht_rate,
+    wht_amount,
+    net_receivable,
+    amount_paid: initAmountPaid,
+    balance_due: initBalanceDue,
+    settlement_status: initSettlement,
     total_amount: finalTotalAmount,
     totalAmount: finalTotalAmount,
     createdAt: input?.createdAt || new Date().toISOString(),
@@ -742,6 +1004,21 @@ export async function createSalesIssue(input, existingId = null, existingConn = 
 
   try {
     return await runInTransaction(existingConn, async (conn) => {
+      // Prevent duplicate FS No / ID collision with a clear 409 error
+      const [existingFs] = await conn.query(
+        "SELECT id, fs_no FROM `sales_issues` WHERE LOWER(TRIM(id)) = LOWER(?) OR LOWER(TRIM(fs_no)) = LOWER(?) LIMIT 1",
+        [id, fs_no]
+      )
+      if (existingFs.length > 0 && !existingId) {
+        return {
+          status: 409,
+          body: {
+            error: `Sales Issue with FS No '${fs_no}' already exists. Please use a unique FS No.`,
+            code: "DUPLICATE_FS_NO",
+          },
+        }
+      }
+
       // Prevent duplicate SO fulfillment
       if (sales_order_id) {
         const [existingOrderLink] = await conn.query(
@@ -764,9 +1041,11 @@ export async function createSalesIssue(input, existingId = null, existingConn = 
           id, fs_no, reference_no, sales_order_id, issue_number, sale_date,
           customer_id, customer_name, warehouse_id, payment_type, status,
           total_quantity, total_amount, subtotal_amount, tax_amount,
+          tax_rule_id, vat_rate, apply_wht, wht_rate, wht_amount, net_receivable,
+          amount_paid, balance_due, settlement_status,
           payment_status, payment_method, account_entries, created_by, posted_by,
           created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(3), NOW(3))
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(3), NOW(3))
         ON DUPLICATE KEY UPDATE
           fs_no = VALUES(fs_no),
           reference_no = VALUES(reference_no),
@@ -782,6 +1061,15 @@ export async function createSalesIssue(input, existingId = null, existingConn = 
           total_amount = VALUES(total_amount),
           subtotal_amount = VALUES(subtotal_amount),
           tax_amount = VALUES(tax_amount),
+          tax_rule_id = VALUES(tax_rule_id),
+          vat_rate = VALUES(vat_rate),
+          apply_wht = VALUES(apply_wht),
+          wht_rate = VALUES(wht_rate),
+          wht_amount = VALUES(wht_amount),
+          net_receivable = VALUES(net_receivable),
+          amount_paid = VALUES(amount_paid),
+          balance_due = VALUES(balance_due),
+          settlement_status = VALUES(settlement_status),
           payment_status = VALUES(payment_status),
           payment_method = VALUES(payment_method),
           account_entries = VALUES(account_entries),
@@ -802,7 +1090,16 @@ export async function createSalesIssue(input, existingId = null, existingConn = 
           finalTotalAmount,
           subtotal,
           vat_amount,
-          payment_type === "Cash" ? "Paid" : "Unpaid",
+          tax_rule_id,
+          vat_rate,
+          apply_wht ? 1 : 0,
+          wht_rate,
+          wht_amount,
+          net_receivable,
+          initAmountPaid,
+          initBalanceDue,
+          initSettlement,
+          isCash ? "Paid" : (initAmountPaid > 0 ? "Partially Paid" : "Unpaid"),
           payment_type,
           serializeJsonColumn(doc.account_entries !== undefined ? doc.account_entries : doc.accountEntries),
           doc.created_by || "Sales Officer",
@@ -878,8 +1175,33 @@ export async function updateSalesIssue(input, id, existingConn = null) {
       const warehouse_id = input?.warehouse_id || existing.warehouse_id
       const subtotal = input?.subtotal !== undefined ? Number(input.subtotal) : (itemTotal || Number(existing.subtotal_amount || 0))
       const vat_rate = input?.vat_rate !== undefined ? Number(input.vat_rate) : (input?.tax_rate !== undefined ? Number(input.tax_rate) : Number(existing.vat_rate || 0))
-      const vat_amount = input?.vat_amount !== undefined ? Number(input.vat_amount) : (input?.tax_amount !== undefined ? Number(input.tax_amount) : (vat_rate > 0 ? Math.round(subtotal * (vat_rate / 100)) : 0))
-      const finalTotalAmount = input?.total_amount !== undefined ? Number(input.total_amount) : (subtotal + vat_amount)
+      const vat_amount = input?.vat_amount !== undefined ? Number(input.vat_amount) : (input?.tax_amount !== undefined ? Number(input.tax_amount) : (vat_rate > 0 ? Math.round(subtotal * (vat_rate / 100) * 100) / 100 : 0))
+      const finalTotalAmount = input?.total_amount !== undefined ? Number(input.total_amount) : Math.round((subtotal + vat_amount) * 100) / 100
+      const tax_rule_id = input?.tax_rule_id !== undefined ? input.tax_rule_id : (input?.taxRuleId !== undefined ? input.taxRuleId : (existing.tax_rule_id || null))
+      const apply_wht = input?.apply_wht !== undefined
+        ? Boolean(input.apply_wht)
+        : input?.applyWht !== undefined
+          ? Boolean(input.applyWht)
+          : Boolean(Number(existing.apply_wht || 0) > 0 || Number(existing.wht_amount || 0) > 0)
+      const wht_rate = apply_wht
+        ? Number(input?.wht_rate !== undefined ? input.wht_rate : (input?.whtRate !== undefined ? input.whtRate : (existing.wht_rate || 0)))
+        : 0
+      const wht_amount = apply_wht
+        ? Math.max(0, Math.round(Number(
+            input?.wht_amount !== undefined
+              ? input.wht_amount
+              : input?.whtAmount !== undefined
+                ? input.whtAmount
+                : (subtotal * (wht_rate / 100))
+          ) * 100) / 100)
+        : 0
+      const net_receivable = Math.max(0, Math.round(Number(
+        input?.net_receivable !== undefined && input?.net_receivable !== null
+          ? input.net_receivable
+          : input?.netReceivable !== undefined && input?.netReceivable !== null
+            ? input.netReceivable
+            : (finalTotalAmount - wht_amount)
+      ) * 100) / 100)
 
       const incomingSoId = input?.sales_order_id !== undefined ? input.sales_order_id : (input?.salesOrderId !== undefined ? input.salesOrderId : existing.sales_order_id)
       const incomingRef = input?.reference_no !== undefined ? input.reference_no : (input?.referenceNo !== undefined ? input.referenceNo : existing.reference_no)
@@ -903,9 +1225,14 @@ export async function updateSalesIssue(input, id, existingConn = null) {
 
       const payment_type = input?.payment_type || existing.payment_type || "Cash"
       const isCash = payment_type.toLowerCase() === "cash"
-      const amount_paid = input?.amount_paid !== undefined ? Number(input.amount_paid) : (existing.amount_paid !== undefined ? Number(existing.amount_paid) : (isCash ? finalTotalAmount : 0))
-      const balance_due = input?.balance_due !== undefined ? Number(input.balance_due) : (existing.balance_due !== undefined ? Number(existing.balance_due) : (isCash ? 0 : finalTotalAmount))
+      const amount_paid = input?.amount_paid !== undefined
+        ? Number(input.amount_paid)
+        : (isCash ? net_receivable : Number(existing.amount_paid || 0))
+      const balance_due = input?.balance_due !== undefined
+        ? Number(input.balance_due)
+        : (isCash ? 0 : Math.max(0, Math.round((net_receivable - amount_paid) * 100) / 100))
       const payment_status = input?.payment_status || (balance_due <= 0 || isCash ? "Paid" : (amount_paid > 0 ? "Partially Paid" : "Unpaid"))
+      const settlement_status = input?.settlement_status || (isCash || (net_receivable > 0 && balance_due <= 0) ? "Fully Settled" : (amount_paid > 0 ? "Ongoing" : "Unpaid"))
 
       await conn.query(
         `UPDATE \`sales_issues\` SET
@@ -923,6 +1250,15 @@ export async function updateSalesIssue(input, id, existingConn = null) {
           total_amount = ?,
           subtotal_amount = ?,
           tax_amount = ?,
+          tax_rule_id = ?,
+          vat_rate = ?,
+          apply_wht = ?,
+          wht_rate = ?,
+          wht_amount = ?,
+          net_receivable = ?,
+          amount_paid = ?,
+          balance_due = ?,
+          settlement_status = ?,
           payment_status = ?,
           payment_method = ?,
           account_entries = ?,
@@ -943,6 +1279,15 @@ export async function updateSalesIssue(input, id, existingConn = null) {
           finalTotalAmount,
           subtotal,
           vat_amount,
+          tax_rule_id,
+          vat_rate,
+          apply_wht ? 1 : 0,
+          wht_rate,
+          wht_amount,
+          net_receivable,
+          amount_paid,
+          balance_due,
+          settlement_status,
           payment_status,
           payment_type,
           serializeJsonColumn(
@@ -1039,29 +1384,56 @@ export async function deleteSalesIssue(id, existingConn = null) {
       }
 
       const issue = issueRows[0]
-      if ((issue.status || "").toUpperCase() === "POSTED") {
+      const issueId = String(issue.id || cleanId).trim()
+      const fsNo = String(issue.fs_no || issue.issue_number || issueId).trim()
+      const wasPosted = (issue.status || "").toUpperCase() === "POSTED"
+
+      if (wasPosted) {
         await reverseSalesIssuePosting(conn, issue)
       }
 
-      // Delete linked invoices
+      // Collect and purge all linked payments, invoices, GL entries/lines, shipment docs & pending deletion requests
+      const { invoiceIds, invoiceKeys, paymentIds } = await collectIssueFinanceLinks(conn, issueId, fsNo)
+      await deleteIssueJournalEntries(conn, issueId, fsNo, invoiceKeys, paymentIds)
+
+      if (paymentIds.length > 0) {
+        await conn.query("DELETE FROM `payments` WHERE id IN (?)", [paymentIds])
+      }
+      if (invoiceIds.length > 0) {
+        await conn.query("DELETE FROM `invoices` WHERE id IN (?)", [invoiceIds])
+      }
+
       await conn.query(
-        "DELETE FROM `invoices` WHERE id IN (?, ?) OR sales_issue_id IN (?, ?) OR fs_no IN (?, ?)",
-        [`INV-SI-${issue.id}`, `INV-SI-${issue.fs_no}`, issue.id, issue.fs_no, issue.id, issue.fs_no]
+        "DELETE FROM `shipment_documents` WHERE record_id IN (?, ?)",
+        [issueId, fsNo]
+      )
+      await conn.query(
+        "DELETE FROM `deletion_requests` WHERE resource_type IN ('sales_issues', 'sales-issues') AND record_id IN (?, ?) AND status = 'Pending'",
+        [issueId, fsNo]
       )
 
-      // Delete items
-      await conn.query(
-        "DELETE FROM `sales_issue_items` WHERE sales_issue_id = ? OR sales_issue_id = ?",
-        [issue.id, issue.fs_no]
-      )
+      const revertedSalesOrderId = await recalculateSalesOrderAfterIssueRemoval(conn, issue)
 
-      // Delete header
+      // Delete items and header
+      await conn.query(
+        "DELETE FROM `sales_issue_items` WHERE sales_issue_id IN (?, ?)",
+        [issueId, fsNo]
+      )
       await conn.query(
         "DELETE FROM `sales_issues` WHERE id = ?",
         [issue.id]
       )
 
-      return { status: 200, body: { ok: true, deletedId: id } }
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          deletedId: issue.id,
+          fsNo,
+          revertedSalesOrderId,
+          reversedPostedState: wasPosted,
+        },
+      }
     })
   } catch (err) {
     console.error("[deleteSalesIssue error]:", err)
@@ -1405,13 +1777,19 @@ export async function postSalesIssue(arg1, arg2 = null, existingConn = null) {
       // 3. Update Sales Issue Header
       const issueSubtotal = totalAmount || Number(existing.subtotal_amount || existing.total_amount || 0)
       const issueVatRate = Number(existing.vat_rate !== undefined ? existing.vat_rate : 0)
-      const issueVatAmount = Number(existing.tax_amount !== undefined ? existing.tax_amount : (issueVatRate > 0 ? Math.round(issueSubtotal * (issueVatRate / 100)) : 0))
-      const grandTotal = issueSubtotal + issueVatAmount
+      const issueVatAmount = Number(existing.tax_amount !== undefined ? existing.tax_amount : (issueVatRate > 0 ? Math.round(issueSubtotal * (issueVatRate / 100) * 100) / 100 : 0))
+      const grandTotal = Math.round((issueSubtotal + issueVatAmount) * 100) / 100
+      const applyWht = Boolean(Number(existing.apply_wht || 0) > 0 || Number(existing.wht_amount || 0) > 0)
+      const issueWhtRate = applyWht ? Number(existing.wht_rate || 0) : 0
+      const issueWhtAmount = applyWht
+        ? Math.max(0, Math.round(Number(existing.wht_amount !== undefined ? existing.wht_amount : (issueSubtotal * (issueWhtRate / 100))) * 100) / 100)
+        : 0
+      const netReceivable = Math.max(0, Math.round((grandTotal - issueWhtAmount) * 100) / 100)
 
       const isCash = (existing.payment_type || "").toString().toLowerCase() === "cash"
-      const existingPaid = Number(existing.amount_paid !== undefined ? existing.amount_paid : (isCash ? grandTotal : 0))
-      const existingBal = isCash ? 0 : Number(existing.balance_due !== undefined ? existing.balance_due : Math.max(0, grandTotal - existingPaid))
-      const isFullySettled = isCash || (grandTotal > 0 && existingPaid >= grandTotal)
+      const existingPaid = isCash ? netReceivable : Number(existing.amount_paid || 0)
+      const existingBal = isCash ? 0 : Math.max(0, Math.round((netReceivable - existingPaid) * 100) / 100)
+      const isFullySettled = isCash || (netReceivable > 0 && existingBal <= 0)
 
       const paymentStatus = isFullySettled ? "Paid" : (existingPaid > 0 ? "Partially Paid" : "Unpaid")
       const settlementStatus = isFullySettled ? "Fully Settled" : (existingPaid > 0 ? "Ongoing" : "Unpaid")
@@ -1424,11 +1802,28 @@ export async function postSalesIssue(arg1, arg2 = null, existingConn = null) {
           total_quantity = ?,
           subtotal_amount = ?,
           tax_amount = ?,
+          wht_amount = ?,
+          net_receivable = ?,
+          amount_paid = ?,
+          balance_due = ?,
+          settlement_status = ?,
           total_amount = ?,
           payment_status = ?,
           updated_at = NOW(3)
         WHERE id = ?`,
-        [totalQty || existing.total_quantity, issueSubtotal, issueVatAmount, grandTotal, paymentStatus, existing.id]
+        [
+          totalQty || existing.total_quantity,
+          issueSubtotal,
+          issueVatAmount,
+          issueWhtAmount,
+          netReceivable,
+          existingPaid,
+          existingBal,
+          settlementStatus,
+          grandTotal,
+          paymentStatus,
+          existing.id,
+        ]
       )
 
       // 4. Double-Entry Journal Entries
@@ -1440,12 +1835,12 @@ export async function postSalesIssue(arg1, arg2 = null, existingConn = null) {
       const accMap = new Map(allAccounts.map(a => [a.id || a.code, a]))
 
       const getAccInfo = (idOrCode) => {
-        const a = accMap.get(idOrCode)
+        const a = accMap.get(idOrCode) || allAccounts.find(x => x.code === idOrCode || x.id === idOrCode)
         return { code: a?.code || idOrCode, name: a?.name || "Account" }
       }
 
       const isCredit = (existing.payment_type || "").toString().toLowerCase().includes("credit")
-      const { debitAccId, revenueAccId, inventoryAccId, cogsAccId, vatAccId } = resolveSalesGLAccounts({
+      const { debitAccId, revenueAccId, inventoryAccId, cogsAccId, vatAccId, whtAccId } = resolveSalesGLAccounts({
         warehouseId: existing.warehouse_id,
         items: itemsToProcess,
         isCredit,
@@ -1519,111 +1914,211 @@ export async function postSalesIssue(arg1, arg2 = null, existingConn = null) {
       ])
 
       // B. Sales Journal Entry Lines
-      const debitInfo = getAccInfo(debitAccId)
-      const drLine = {
-        id: `${saleJeId}-DR`,
-        journal_entry_id: saleJeId,
-        account_id: debitAccId,
-        account_code: debitInfo.code,
-        account_name: debitInfo.name,
-        debit_amount: grandTotal,
-        credit_amount: 0,
-        currency: "ETB",
-        exchange_rate_at_time: 1.0,
-        warehouse_id: existing.warehouse_id || null,
-        party_type: "Customer",
-        party_id: existing.customer_id || null,
-        party_name: existing.customer_name || null,
-        description: `Customer settlement for Issue ${existing.fs_no || existing.id}`,
-        entry_date: existing.sale_date || getLocalDateString(),
-      }
-      await conn.query(jelInsertSql, [
-        drLine.id,
-        drLine.journal_entry_id,
-        drLine.account_id,
-        drLine.account_code,
-        drLine.account_name,
-        drLine.description,
-        drLine.debit_amount,
-        drLine.credit_amount,
-        drLine.currency,
-        drLine.exchange_rate_at_time,
-        drLine.warehouse_id,
-        drLine.party_type,
-        drLine.party_id,
-        drLine.party_name,
-      ])
+      // Reset existing lines for this JE in case of idempotent re-post
+      await conn.query("DELETE FROM `journal_entry_lines` WHERE journal_entry_id = ?", [saleJeId])
 
-      const revInfo = getAccInfo(revenueAccId)
-      const crLine = {
-        id: `${saleJeId}-CR`,
-        journal_entry_id: saleJeId,
-        account_id: revenueAccId,
-        account_code: revInfo.code,
-        account_name: revInfo.name,
-        debit_amount: 0,
-        credit_amount: issueSubtotal,
-        currency: "ETB",
-        exchange_rate_at_time: 1.0,
-        warehouse_id: existing.warehouse_id || null,
-        party_type: "Customer",
-        party_id: existing.customer_id || null,
-        party_name: existing.customer_name || null,
-        description: `Sales revenue for Issue ${existing.fs_no || existing.id}`,
-        entry_date: existing.sale_date || getLocalDateString(),
+      let parsedAccEntries = existing.account_entries
+      if (typeof parsedAccEntries === "string") {
+        try { parsedAccEntries = JSON.parse(parsedAccEntries) } catch { parsedAccEntries = null }
       }
-      await conn.query(jelInsertSql, [
-        crLine.id,
-        crLine.journal_entry_id,
-        crLine.account_id,
-        crLine.account_code,
-        crLine.account_name,
-        crLine.description,
-        crLine.debit_amount,
-        crLine.credit_amount,
-        crLine.currency,
-        crLine.exchange_rate_at_time,
-        crLine.warehouse_id,
-        crLine.party_type,
-        crLine.party_id,
-        crLine.party_name,
-      ])
+      const customRevLines = Array.isArray(parsedAccEntries?.revenue_lines) && parsedAccEntries.revenue_lines.length > 0
+        ? parsedAccEntries.revenue_lines
+        : null
 
-      if (issueVatAmount > 0) {
-        const vatInfo = getAccInfo(vatAccId)
-        const vatLine = {
-          id: `${saleJeId}-VAT`,
+      const postedRevLines = []
+      if (customRevLines) {
+        for (const [cIdx, cl] of customRevLines.entries()) {
+          const d = Number(cl.debit || cl.debit_amount || (cl.amount && String(cl.id || "").startsWith("dr-") ? cl.amount : 0))
+          const c = Number(cl.credit || cl.credit_amount || (cl.amount && String(cl.id || "").startsWith("cr-") ? cl.amount : 0))
+          if (d <= 0 && c <= 0) continue
+          const targetCodeOrId = cl.accountCode || cl.account_code || cl.accountId || cl.account_id
+          const info = getAccInfo(targetCodeOrId)
+          const resolvedId = accMap.get(cl.accountId || cl.account_id)?.id || accMap.get(info.code)?.id || targetCodeOrId
+          const linePayload = {
+            id: `${saleJeId}-${cIdx + 1}`,
+            journal_entry_id: saleJeId,
+            account_id: resolvedId,
+            account_code: cl.accountCode || cl.account_code || info.code,
+            account_name: cl.accountName || cl.account_name || info.name,
+            debit_amount: d,
+            credit_amount: c,
+            currency: "ETB",
+            exchange_rate_at_time: 1.0,
+            warehouse_id: existing.warehouse_id || null,
+            party_type: "Customer",
+            party_id: existing.customer_id || null,
+            party_name: existing.customer_name || null,
+            description: cl.description || `Sales Issue ${existing.fs_no || existing.id}`,
+          }
+          await conn.query(jelInsertSql, [
+            linePayload.id,
+            linePayload.journal_entry_id,
+            linePayload.account_id,
+            linePayload.account_code,
+            linePayload.account_name,
+            linePayload.description,
+            linePayload.debit_amount,
+            linePayload.credit_amount,
+            linePayload.currency,
+            linePayload.exchange_rate_at_time,
+            linePayload.warehouse_id,
+            linePayload.party_type,
+            linePayload.party_id,
+            linePayload.party_name,
+          ])
+          postedRevLines.push({
+            account_id: linePayload.account_id,
+            account_code: linePayload.account_code,
+            account_name: linePayload.account_name,
+            debit: d,
+            credit: c,
+            description: linePayload.description,
+          })
+        }
+      } else {
+        const debitInfo = getAccInfo(debitAccId)
+        const drLine = {
+          id: `${saleJeId}-DR`,
           journal_entry_id: saleJeId,
-          account_id: vatAccId,
-          account_code: vatInfo.code,
-          account_name: vatInfo.name,
-          debit_amount: 0,
-          credit_amount: issueVatAmount,
+          account_id: debitAccId,
+          account_code: debitInfo.code,
+          account_name: debitInfo.name,
+          debit_amount: netReceivable,
+          credit_amount: 0,
           currency: "ETB",
           exchange_rate_at_time: 1.0,
           warehouse_id: existing.warehouse_id || null,
           party_type: "Customer",
           party_id: existing.customer_id || null,
           party_name: existing.customer_name || null,
-          description: `Output VAT for Issue ${existing.fs_no || existing.id}`,
-          entry_date: existing.sale_date || getLocalDateString(),
+          description: `Customer settlement for Issue ${existing.fs_no || existing.id}${issueWhtAmount > 0 ? " (Net of WHT)" : ""}`,
         }
         await conn.query(jelInsertSql, [
-          vatLine.id,
-          vatLine.journal_entry_id,
-          vatLine.account_id,
-          vatLine.account_code,
-          vatLine.account_name,
-          vatLine.description,
-          vatLine.debit_amount,
-          vatLine.credit_amount,
-          vatLine.currency,
-          vatLine.exchange_rate_at_time,
-          vatLine.warehouse_id,
-          vatLine.party_type,
-          vatLine.party_id,
-          vatLine.party_name,
+          drLine.id,
+          drLine.journal_entry_id,
+          drLine.account_id,
+          drLine.account_code,
+          drLine.account_name,
+          drLine.description,
+          drLine.debit_amount,
+          drLine.credit_amount,
+          drLine.currency,
+          drLine.exchange_rate_at_time,
+          drLine.warehouse_id,
+          drLine.party_type,
+          drLine.party_id,
+          drLine.party_name,
         ])
+        postedRevLines.push({ account_id: debitAccId, debit: netReceivable, credit: 0, description: drLine.description })
+
+        if (issueWhtAmount > 0) {
+          const whtInfo = getAccInfo(whtAccId)
+          const whtLine = {
+            id: `${saleJeId}-WHT`,
+            journal_entry_id: saleJeId,
+            account_id: whtAccId,
+            account_code: whtInfo.code,
+            account_name: whtInfo.name,
+            debit_amount: issueWhtAmount,
+            credit_amount: 0,
+            currency: "ETB",
+            exchange_rate_at_time: 1.0,
+            warehouse_id: existing.warehouse_id || null,
+            party_type: "Customer",
+            party_id: existing.customer_id || null,
+            party_name: existing.customer_name || null,
+            description: `Withholding Tax Receivable (${issueWhtRate}%) for Issue ${existing.fs_no || existing.id}`,
+          }
+          await conn.query(jelInsertSql, [
+            whtLine.id,
+            whtLine.journal_entry_id,
+            whtLine.account_id,
+            whtLine.account_code,
+            whtLine.account_name,
+            whtLine.description,
+            whtLine.debit_amount,
+            whtLine.credit_amount,
+            whtLine.currency,
+            whtLine.exchange_rate_at_time,
+            whtLine.warehouse_id,
+            whtLine.party_type,
+            whtLine.party_id,
+            whtLine.party_name,
+          ])
+          postedRevLines.push({ account_id: whtAccId, debit: issueWhtAmount, credit: 0, description: whtLine.description })
+        }
+
+        const revInfo = getAccInfo(revenueAccId)
+        const crLine = {
+          id: `${saleJeId}-CR`,
+          journal_entry_id: saleJeId,
+          account_id: revenueAccId,
+          account_code: revInfo.code,
+          account_name: revInfo.name,
+          debit_amount: 0,
+          credit_amount: issueSubtotal,
+          currency: "ETB",
+          exchange_rate_at_time: 1.0,
+          warehouse_id: existing.warehouse_id || null,
+          party_type: "Customer",
+          party_id: existing.customer_id || null,
+          party_name: existing.customer_name || null,
+          description: `Sales revenue for Issue ${existing.fs_no || existing.id}`,
+        }
+        await conn.query(jelInsertSql, [
+          crLine.id,
+          crLine.journal_entry_id,
+          crLine.account_id,
+          crLine.account_code,
+          crLine.account_name,
+          crLine.description,
+          crLine.debit_amount,
+          crLine.credit_amount,
+          crLine.currency,
+          crLine.exchange_rate_at_time,
+          crLine.warehouse_id,
+          crLine.party_type,
+          crLine.party_id,
+          crLine.party_name,
+        ])
+        postedRevLines.push({ account_id: revenueAccId, debit: 0, credit: issueSubtotal, description: crLine.description })
+
+        if (issueVatAmount > 0) {
+          const vatInfo = getAccInfo(vatAccId)
+          const vatLine = {
+            id: `${saleJeId}-VAT`,
+            journal_entry_id: saleJeId,
+            account_id: vatAccId,
+            account_code: vatInfo.code,
+            account_name: vatInfo.name,
+            debit_amount: 0,
+            credit_amount: issueVatAmount,
+            currency: "ETB",
+            exchange_rate_at_time: 1.0,
+            warehouse_id: existing.warehouse_id || null,
+            party_type: "Customer",
+            party_id: existing.customer_id || null,
+            party_name: existing.customer_name || null,
+            description: `Output VAT for Issue ${existing.fs_no || existing.id}`,
+          }
+          await conn.query(jelInsertSql, [
+            vatLine.id,
+            vatLine.journal_entry_id,
+            vatLine.account_id,
+            vatLine.account_code,
+            vatLine.account_name,
+            vatLine.description,
+            vatLine.debit_amount,
+            vatLine.credit_amount,
+            vatLine.currency,
+            vatLine.exchange_rate_at_time,
+            vatLine.warehouse_id,
+            vatLine.party_type,
+            vatLine.party_id,
+            vatLine.party_name,
+          ])
+          postedRevLines.push({ account_id: vatAccId, debit: 0, credit: issueVatAmount, description: vatLine.description })
+        }
       }
 
       // C. COGS Journal Entry
@@ -1730,11 +2225,7 @@ export async function postSalesIssue(arg1, arg2 = null, existingConn = null) {
         line_total: Number(i.amount || (Number(i.quantity || 1) * Number(i.unit_price || 0))),
       }))
       const glDist = {
-        revenue_lines: [
-          { account_id: debitAccId, debit: grandTotal, credit: 0, description: "Customer Settlement" },
-          { account_id: revenueAccId, debit: 0, credit: issueSubtotal, description: "Sales Revenue" },
-          ...(issueVatAmount > 0 ? [{ account_id: vatAccId, debit: 0, credit: issueVatAmount, description: "VAT Output Payable" }] : [])
-        ],
+        revenue_lines: postedRevLines,
         cogs_lines: (totalCost > 0 && cogsAccId && inventoryAccId) ? [
           { account_id: cogsAccId, debit: totalCost, credit: 0, description: "Cost of Goods Sold" },
           { account_id: inventoryAccId, debit: 0, credit: totalCost, description: "Inventory Stock In Hand" }
@@ -1745,8 +2236,8 @@ export async function postSalesIssue(arg1, arg2 = null, existingConn = null) {
 
       await conn.query(
         `INSERT INTO \`invoices\` 
-          (id, invoice_number, fs_no, sales_issue_id, sales_order_id, customer_id, customer_name, issue_date, due_date, status, payment_terms, settlement_status, currency, subtotal, tax_rate, tax_amount, discount_amount, total_amount, amount_paid, balance_due, line_items, gl_distribution, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(3), NOW(3))
+          (id, invoice_number, fs_no, sales_issue_id, sales_order_id, customer_id, customer_name, issue_date, due_date, status, payment_terms, settlement_status, currency, subtotal, tax_rate, tax_amount, wht_rate, wht_amount, net_receivable, discount_amount, total_amount, amount_paid, balance_due, line_items, gl_distribution, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(3), NOW(3))
          ON DUPLICATE KEY UPDATE
           invoice_number = VALUES(invoice_number),
           fs_no = VALUES(fs_no),
@@ -1763,6 +2254,9 @@ export async function postSalesIssue(arg1, arg2 = null, existingConn = null) {
           subtotal = VALUES(subtotal),
           tax_rate = VALUES(tax_rate),
           tax_amount = VALUES(tax_amount),
+          wht_rate = VALUES(wht_rate),
+          wht_amount = VALUES(wht_amount),
+          net_receivable = VALUES(net_receivable),
           discount_amount = VALUES(discount_amount),
           total_amount = VALUES(total_amount),
           amount_paid = VALUES(amount_paid),
@@ -1787,6 +2281,9 @@ export async function postSalesIssue(arg1, arg2 = null, existingConn = null) {
           issueSubtotal,
           issueVatRate,
           issueVatAmount,
+          issueWhtRate,
+          issueWhtAmount,
+          netReceivable,
           0,
           grandTotal,
           existingPaid,

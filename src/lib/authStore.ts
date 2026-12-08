@@ -212,7 +212,7 @@ export function handleAuthExpiry() {
 export function normalizeRole(role: string): Role {
   const clean = String(role || "").toLowerCase().trim()
   if (clean === "admin" || clean === "super_admin" || clean === "superadmin") return "superadmin"
-  if (clean === "sales" || clean === "sales_manager") return "sales"
+  if (clean === "sales" || clean === "sales_manager" || clean === "sales_admin" || clean === "sales admin") return "sales"
   if (clean === "hr" || clean === "hr_manager") return "hr"
   if (clean === "inventory" || clean === "inventory_admin" || clean === "inventory_manager") return "inventory"
   if (clean === "finance" || clean === "finance_manager") return "finance"

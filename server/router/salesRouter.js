@@ -1,6 +1,7 @@
 import { Router } from "express"
 import { salesService } from "../modules/sales/salesService.js"
 import { authorizeRoles, normalizeRole } from "../modules/auth/authMiddleware.js"
+import { checkSalesIssueDeletable } from "../modules/governance/deletionGuardrails.js"
 
 export const salesRouter = Router()
 
@@ -160,6 +161,15 @@ salesRouter.get(["/sales-issues/batches", "/sales_issues/batches"], async (req, 
   }
 })
 
+salesRouter.get(["/sales-issues/next-fs-no", "/sales_issues/next-fs-no"], async (_req, res, next) => {
+  try {
+    const result = await salesService.getNextFsNo()
+    res.status(result.status).json(result.body)
+  } catch (err) {
+    next(err)
+  }
+})
+
 salesRouter.get(["/sales-issues", "/sales_issues"], async (req, res, next) => {
   try {
     const result = await salesService.list(req.query)
@@ -207,6 +217,18 @@ salesRouter.put(["/sales-issues/:id", "/sales_issues/:id"], requireSalesIssueMut
 
 salesRouter.delete(["/sales-issues/:id", "/sales_issues/:id"], requireSalesIssueMutation, async (req, res, next) => {
   try {
+    const userRoles = (req.user?.roles || (req.user?.role ? [req.user.role] : [])).map(normalizeRole)
+    const isSuperadmin = userRoles.includes("superadmin")
+
+    const eligibility = await checkSalesIssueDeletable(req.params.id)
+    if (eligibility.requiresApproval && !isSuperadmin) {
+      return res.status(403).json({
+        error: "Direct deletion of a Posted Sales Issue reverses GL ledger and inventory and requires Super Admin approval. Please submit a Deletion Request.",
+        requiresApproval: true,
+        resource_type: "sales_issues",
+      })
+    }
+
     const result = await salesService.delete(req.params.id)
     res.status(result.status).json(result.body)
   } catch (err) {

@@ -15,6 +15,7 @@ import { useFeedback } from "@/context/FeedbackContext"
 import { Skeleton } from "@/components/ui/skeleton"
 import { DocumentPreviewModal } from "@/components/DocumentPreviewModal"
 import { EditModalHeader } from "@/components/EditModalHeader"
+import { RecordDeleteModal } from "@/components/RecordDeleteModal"
 import { LoadingDots } from "@/components/ui/LoadingDots"
 import { BodyScrollLock } from "@/components/ui/BodyScrollLock"
 import { TableScrollWrapper } from "@/components/TableScrollWrapper"
@@ -26,6 +27,7 @@ import { resolveCommodityAccounts } from "@/lib/commodityAccounts"
 import {
   saveTradeLicense,
   savePaymentAdvices,
+  saveWhtReceipts,
   fetchTradeAndAdviceDocs,
 } from "@/lib/tradeDocumentService"
 import { uploadFile, validateFileForUpload } from "@/lib/fileUpload"
@@ -41,11 +43,13 @@ import {
   createSalesIssue,
   deleteSalesIssue,
   getAvailableBatches,
+  getNextFsNo,
   getSalesIssue,
   listSalesIssues,
   postSalesIssue,
   updateSalesIssue,
   type AvailableBatch,
+  type NextFsNoInfo,
   type PaymentType,
   type SalesIssue,
   type SalesIssueItem,
@@ -73,6 +77,20 @@ export const TAX_TYPE_OPTIONS = [
 
 function money(value: number) {
   return Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+}
+
+function stripRateParen(name: string): string {
+  return String(name || "").replace(/\s*\(\d+(?:\.\d+)?%[^)]*\)/g, "").trim()
+}
+
+function getIssueNetCollectible(issue: Partial<SalesIssue> | null | undefined): number {
+  if (!issue) return 0
+  if (issue.net_receivable !== undefined && issue.net_receivable !== null) {
+    return Number(issue.net_receivable)
+  }
+  const gross = Number(issue.total_amount || 0)
+  const wht = Number(issue.wht_amount || 0)
+  return Math.max(0, Math.round((gross - wht) * 100) / 100)
 }
 
 function formatDate(d?: string | Date | null) {
@@ -181,6 +199,9 @@ export default function SalesIssued() {
   const [selectedSoId, setSelectedSoId] = useState<string | null>(null)
   const [issueFormErrors, setIssueFormErrors] = useState<Record<string, string>>({})
   const [fsNo, setFsNo] = useState("")
+  const [suggestedFsInfo, setSuggestedFsInfo] = useState<NextFsNoInfo | null>(null)
+  const [isLoadingNextFs, setIsLoadingNextFs] = useState(false)
+  const fsEditedManuallyRef = useRef(false)
   const [referenceNo, setReferenceNo] = useState("")
   const [saleDate, setSaleDate] = useState("")
   const [customerName, setCustomerName] = useState("")
@@ -191,13 +212,25 @@ export default function SalesIssued() {
   const [taxRate, setTaxRate] = useState<number>(0)
   const [taxRuleType, setTaxRuleType] = useState<string>("TAX-ZERO")
   const [customTaxRateInput, setCustomTaxRateInput] = useState<string>("0")
+  const [applyWht, setApplyWht] = useState<boolean>(false)
+  const [whtRuleId, setWhtRuleId] = useState<string>("TAX-WHT-2")
+  const [whtRate, setWhtRate] = useState<number>(2)
+  const [customWhtRateInput, setCustomWhtRateInput] = useState<string>("2")
 
-  // Dynamic tax options synced with live Tax Rules from Finance
-  const dynamicTaxOptions = useMemo(() => {
-    const rules = financeStore.getTaxRules().filter((t) => t.is_active && !["TAX-001", "TAX-002", "TAX-003"].includes(t.id))
+  // Reactive tax & WHT options synced with live Tax Rules from Finance (recomputed on every store tick)
+  const liveTaxRules = financeStore.getTaxRules()
+
+  const buildDynamicTaxOptions = () => {
+    const rules = liveTaxRules.filter(
+      (t) =>
+        t.is_active !== false &&
+        !["TAX-001", "TAX-002", "TAX-003"].includes(t.id) &&
+        !t.isDeduction &&
+        (t.appliesTo || "BOTH") !== "PURCHASES"
+    )
     if (rules.length === 0) return TAX_TYPE_OPTIONS
     const mapped = rules.map((r) => {
-      let cleanLabel = r.name.replace(/\s*\(\d+%\)/g, "").trim()
+      let cleanLabel = stripRateParen(r.name)
       if (cleanLabel.toLowerCase().includes("zero") || r.ratePercent === 0) cleanLabel = "No Tax"
       else if (cleanLabel.toLowerCase().includes("standard vat")) cleanLabel = "VAT"
       else if (cleanLabel.toLowerCase().includes("turnover")) cleanLabel = "TOT"
@@ -205,19 +238,80 @@ export default function SalesIssued() {
         id: r.id,
         label: `${cleanLabel} (${r.ratePercent}%)`,
         rate: Number(r.ratePercent || 0),
+        accountCode: r.accountCode || "2000-05",
       }
     })
-    return [
-      ...mapped,
-      { id: "CUSTOM", label: "Custom (%)", rate: -1 },
+    return [...mapped, { id: "CUSTOM", label: "Custom (%)", rate: -1, accountCode: "2000-05" }]
+  }
+
+  const buildDynamicWhtOptions = () => {
+    const whtRules = liveTaxRules.filter(
+      (t) =>
+        t.is_active !== false &&
+        !["TAX-001", "TAX-002", "TAX-003"].includes(t.id) &&
+        t.isDeduction &&
+        (t.appliesTo || "BOTH") !== "PURCHASES"
+    )
+    const fallbackWht = [
+      { id: "TAX-WHT-2", label: "Withholding Tax (2%)", rate: 2, accountCode: "1320-06-01" },
+      { id: "TAX-WHT-3", label: "Withholding Tax Goods (3%)", rate: 3, accountCode: "1320-06-01" },
     ]
-  }, [financeStore])
-  
+    const mapped =
+      whtRules.length > 0
+        ? whtRules.map((r) => ({
+            id: r.id,
+            label: `${stripRateParen(r.name) || "WHT"} (${r.ratePercent}%)`,
+            rate: Number(r.ratePercent || 0),
+            accountCode: r.accountCode || "1320-06-01",
+          }))
+        : fallbackWht
+    return [...mapped, { id: "CUSTOM_WHT", label: "Custom WHT (%)", rate: -1, accountCode: "1320-06-01" }]
+  }
+
+  const dynamicTaxOptions = buildDynamicTaxOptions()
+  const dynamicWhtOptions = buildDynamicWhtOptions()
+
   // COA Multi-Account Split state (Section A Revenue & Section B COGS)
   const [siDebitLines, setSiDebitLines] = useState<SplitLineItem[]>([])
   const [siCreditLines, setSiCreditLines] = useState<SplitLineItem[]>([])
   const [siCogsDebitLines, setSiCogsDebitLines] = useState<SplitLineItem[]>([])
   const [siCogsCreditLines, setSiCogsCreditLines] = useState<SplitLineItem[]>([])
+
+  const syncSimpleDebitLinesWithWht = (nextGrossTotal: number, nextWhtAmount: number, nextApplyWht: boolean) => {
+    const nextNetRec = Math.max(0, Math.round((nextGrossTotal - nextWhtAmount) * 100) / 100)
+    const whtAcc = financeStore.getMappedAccount("sales_wht_withheld", "1320-06-01")
+    const whtCode = whtAcc?.code || "1320-06-01"
+    const isWhtDrLine = (l: SplitLineItem) =>
+      (l.accountCode || "").trim() === whtCode ||
+      (l.accountId || "").trim() === whtCode ||
+      (l.description || "").toLowerCase().includes("withholding tax")
+
+    setSiDebitLines((prev) => {
+      const primaryLines = prev.filter((l) => !isWhtDrLine(l))
+      if (primaryLines.length <= 1) {
+        const baseLine = primaryLines[0]
+        if (!baseLine) return prev
+        const nextList: SplitLineItem[] = [{ ...baseLine, amount: nextNetRec }]
+        if (nextApplyWht && nextWhtAmount > 0) {
+          const existingWht = prev.find(isWhtDrLine)
+          nextList.push(
+            existingWht
+              ? { ...existingWht, amount: nextWhtAmount }
+              : {
+                  id: `dr-wht-${Date.now()}`,
+                  accountId: whtAcc?.id || whtCode,
+                  accountCode: whtCode,
+                  accountName: whtAcc?.name || "WITHOLD TAX RECIVABLE",
+                  description: `Withholding Tax Receivable (${whtRate}%)`,
+                  amount: nextWhtAmount,
+                }
+          )
+        }
+        return nextList
+      }
+      return prev
+    })
+  }
 
   const handleTaxTypeChange = (selectedId: string) => {
     setTaxRuleType(selectedId)
@@ -231,21 +325,24 @@ export default function SalesIssued() {
     }
     setTaxRate(newRate)
 
-    const newVat = Math.round(subtotal * (newRate / 100))
-    const newGrandTotal = subtotal + newVat
+    const newVat = Math.round(subtotal * (newRate / 100) * 100) / 100
+    const newGrandTotal = Math.round((subtotal + newVat) * 100) / 100
+    const curWht = applyWht ? Math.round(subtotal * (whtRate / 100) * 100) / 100 : 0
 
     // Immediately update credit lines for tax
     setSiCreditLines((prev) => {
+      const taxAccountCodes = new Set(
+        liveTaxRules.map((r) => (r.accountCode || "").trim().toLowerCase()).filter(Boolean)
+      )
       const isTax = (l: SplitLineItem) => {
         const c = (l.accountCode || l.accountId || "").toLowerCase()
         const d = (l.description || "").toLowerCase()
-        return c.startsWith("2000-05") || c.startsWith("2000-04") || d.includes("vat") || d.includes("tot") || d.includes("tax")
+        return taxAccountCodes.has(c) || c.startsWith("2000-05") || c.startsWith("2000-04") || d.includes("vat") || d.includes("tot") || d.includes("tax")
       }
       const revLines = prev.filter((l) => !isTax(l))
       if (newVat <= 0) return revLines
 
-      const activeRules = financeStore.getTaxRules()
-      const rule = activeRules.find((r) => r.id === selectedId)
+      const rule = liveTaxRules.find((r) => r.id === selectedId)
       const targetTaxCode = rule?.accountCode || "2000-05"
       const taxAcc = resolveAcc(targetTaxCode)
 
@@ -262,13 +359,7 @@ export default function SalesIssued() {
       ]
     })
 
-    // Update single debit line if present
-    setSiDebitLines((prev) => {
-      if (prev.length === 1) {
-        return [{ ...prev[0], amount: newGrandTotal }]
-      }
-      return prev
-    })
+    syncSimpleDebitLinesWithWht(newGrandTotal, curWht, applyWht)
   }
 
   const handleCustomTaxChange = (val: string) => {
@@ -276,8 +367,9 @@ export default function SalesIssued() {
     const newRate = Math.max(0, parseFloat(val) || 0)
     setTaxRate(newRate)
 
-    const newVat = Math.round(subtotal * (newRate / 100))
-    const newGrandTotal = subtotal + newVat
+    const newVat = Math.round(subtotal * (newRate / 100) * 100) / 100
+    const newGrandTotal = Math.round((subtotal + newVat) * 100) / 100
+    const curWht = applyWht ? Math.round(subtotal * (whtRate / 100) * 100) / 100 : 0
 
     setSiCreditLines((prev) => {
       const isTax = (l: SplitLineItem) => {
@@ -302,16 +394,57 @@ export default function SalesIssued() {
       ]
     })
 
-    setSiDebitLines((prev) => {
-      if (prev.length === 1) {
-        return [{ ...prev[0], amount: newGrandTotal }]
-      }
-      return prev
-    })
+    syncSimpleDebitLinesWithWht(newGrandTotal, curWht, applyWht)
   }
 
-  // Staged documentation & payment advice
+  const handleWhtToggle = (checked: boolean) => {
+    setApplyWht(checked)
+    let activeRate = whtRate
+    if (checked && activeRate <= 0) {
+      const defOpt = dynamicWhtOptions[0]
+      activeRate = defOpt && defOpt.rate > 0 ? defOpt.rate : 2
+      if (defOpt) setWhtRuleId(defOpt.id)
+      setWhtRate(activeRate)
+      setCustomWhtRateInput(String(activeRate))
+    }
+    const nextWht = checked ? Math.round(subtotal * (activeRate / 100) * 100) / 100 : 0
+    syncSimpleDebitLinesWithWht(grandTotal, nextWht, checked)
+    if (!checked) {
+      setIssueFormErrors((prev) => {
+        const next = { ...prev }
+        delete next.whtReceipt
+        return next
+      })
+    }
+  }
+
+  const handleWhtRuleChange = (selectedId: string) => {
+    setWhtRuleId(selectedId)
+    let nextRate = 0
+    if (selectedId === "CUSTOM_WHT") {
+      nextRate = Math.max(0, parseFloat(customWhtRateInput) || 0)
+    } else {
+      const opt = dynamicWhtOptions.find((o) => o.id === selectedId)
+      nextRate = opt ? opt.rate : 2
+      setCustomWhtRateInput(String(nextRate))
+    }
+    setWhtRate(nextRate)
+    const nextWht = applyWht ? Math.round(subtotal * (nextRate / 100) * 100) / 100 : 0
+    syncSimpleDebitLinesWithWht(grandTotal, nextWht, applyWht)
+  }
+
+  const handleCustomWhtChange = (val: string) => {
+    setCustomWhtRateInput(val)
+    const nextRate = Math.max(0, parseFloat(val) || 0)
+    setWhtRate(nextRate)
+    const nextWht = applyWht ? Math.round(subtotal * (nextRate / 100) * 100) / 100 : 0
+    syncSimpleDebitLinesWithWht(grandTotal, nextWht, applyWht)
+  }
+
+  // Staged documentation, payment advice & withholding tax receipts
   const [stagedPaymentAdvices, setStagedPaymentAdvices] = useState<Array<{ id?: string; name: string; url: string; size?: number }>>([])
+  const [stagedWhtReceipts, setStagedWhtReceipts] = useState<Array<{ id?: string; name: string; url: string; size?: number }>>([])
+  const [isUploadingWhtReceipt, setIsUploadingWhtReceipt] = useState(false)
   const [stagedTradePaperName, setStagedTradePaperName] = useState("")
   const [stagedTradePaperUrl, setStagedTradePaperUrl] = useState("")
   const [isDocsLoading, setIsDocsLoading] = useState(false)
@@ -775,7 +908,8 @@ export default function SalesIssued() {
     vat: number,
     cName: string,
     costTot: number = 0,
-    itemName?: string
+    itemName?: string,
+    whtAmt: number = 0
   ) => {
     const isCreditSale = pType === "Credit"
     const cleanWh = String(whId || "").trim().toUpperCase()
@@ -787,8 +921,10 @@ export default function SalesIssued() {
       Boolean((itemName || "").toLowerCase().includes("processing"))
     const isExportSale = cleanWh.startsWith("WH1") || cleanWh.includes("EXP") || isWH1(whId, warehouses) || isProcessing
     const gTot = Math.round((subTot + vat) * 100) / 100
+    const safeWht = Math.max(0, Math.round(whtAmt * 100) / 100)
+    const netDr = Math.max(0, Math.round((gTot - safeWht) * 100) / 100)
 
-    // 1. Section A: Debit Accounts (Settlement / Cash / Bank / AR)
+    // 1. Section A: Debit Accounts (Settlement / Cash / Bank / AR + WHT Asset)
     const mappingRuleKey = isCreditSale
       ? (isProcessing ? "sales_credit_ar_services" : (isExportSale ? "sales_credit_ar_export" : "sales_credit_ar"))
       : "sales_cash_clearing"
@@ -804,9 +940,21 @@ export default function SalesIssued() {
         accountCode: drAcc?.code || fallbackDrCode,
         accountName: drAcc?.name || (isCreditSale ? (isProcessing ? "CLEANING SERVICE RECIEVABLE" : (isExportSale ? "EXPORT SALES RECIVEABLE" : "VET MEDICEN SALES RECIVABLE")) : "Commercial Bank of Ethiopia (CBE)"),
         description: isCreditSale ? `Receivable - ${cName || "Customer"}` : "Customer Direct Deposit",
-        amount: gTot,
+        amount: netDr,
       },
     ]
+
+    if (safeWht > 0) {
+      const whtAcc = financeStore.getMappedAccount("sales_wht_withheld", "1320-06-01")
+      debitLines.push({
+        id: `dr-wht-${Date.now()}-2`,
+        accountId: whtAcc?.id || "1320-06-01",
+        accountCode: whtAcc?.code || "1320-06-01",
+        accountName: whtAcc?.name || "WITHOLD TAX RECIVABLE",
+        description: `Withholding Tax Receivable (${whtRate}%)`,
+        amount: safeWht,
+      })
+    }
 
     // 2. Section A: Credit Accounts (Sales Revenue + VAT)
     const isWh1Sale = (isExportSale || isWH1(whId, warehouses)) && !isProcessing
@@ -926,12 +1074,68 @@ export default function SalesIssued() {
   }, [page, pageSize, batchFilter, search])
 
   const openCreate = (preselectedSo?: any) => {
+    void financeStore.loadFromApi(true)
     setEditing(null)
     setIssueFormErrors({})
     setTaxRate(0)
     setTaxRuleType("TAX-ZERO")
     setCustomTaxRateInput("0")
-    setFsNo("")
+    setApplyWht(false)
+    const defaultWhtOpt = dynamicWhtOptions[0]
+    setWhtRuleId(defaultWhtOpt?.id || "TAX-WHT-2")
+    setWhtRate(defaultWhtOpt && defaultWhtOpt.rate > 0 ? defaultWhtOpt.rate : 2)
+    setCustomWhtRateInput(String(defaultWhtOpt && defaultWhtOpt.rate > 0 ? defaultWhtOpt.rate : 2))
+    fsEditedManuallyRef.current = false
+    const fiscalRegex = /^\d{8}$/
+    const activeFiscalRows = rows
+      .filter((r) => String(r.status || "").toLowerCase() !== "cancelled")
+      .filter((r) => fiscalRegex.test(String(r.fs_no || r.id || "").trim()))
+      .sort((a, b) => {
+        const dA = String(a.sale_date || "").slice(0, 10)
+        const dB = String(b.sale_date || "").slice(0, 10)
+        if (dA !== dB) return dB.localeCompare(dA)
+        const cA = String((a as any).created_at || "")
+        const cB = String((b as any).created_at || "")
+        if (cA !== cB) return cB.localeCompare(cA)
+        return Number(b.fs_no || 0) - Number(a.fs_no || 0)
+      })
+    const localLast = activeFiscalRows[0]
+    const localLastFs = localLast ? String(localLast.fs_no || localLast.id).trim() : null
+    const localLastDate = localLast ? String(localLast.sale_date || "").slice(0, 10) : null
+    const localLastCreated = localLast ? String((localLast as any).created_at || "") : ""
+    const localManualCount = localLast
+      ? rows.filter((r) => {
+          if (String(r.status || "").toLowerCase() === "cancelled") return false
+          const code = String(r.fs_no || r.id || "").trim()
+          if (fiscalRegex.test(code)) return false
+          const rDate = String(r.sale_date || "").slice(0, 10)
+          const rCreated = String((r as any).created_at || "")
+          return (localLastDate && rDate > localLastDate) || (rDate === localLastDate && localLastCreated && rCreated > localLastCreated)
+        }).length
+      : 0
+    const localLastNum = localLastFs ? parseInt(localLastFs, 10) || 0 : 0
+    const localPlain = String(localLastNum + 1).padStart(8, "0")
+    const localNext = String(localLastNum + localManualCount + 1).padStart(8, "0")
+    const localInfo: NextFsNoInfo = {
+      nextFsNo: localNext,
+      plainNextFsNo: localPlain,
+      lastFiscalFsNo: localLastFs,
+      lastSaleDate: localLastDate,
+      subsequentManualCount: localManualCount,
+      format: "8-digit",
+    }
+    setSuggestedFsInfo(localInfo)
+    setFsNo(localNext)
+    setIsLoadingNextFs(true)
+    void getNextFsNo()
+      .then((info) => {
+        setSuggestedFsInfo(info)
+        if (!fsEditedManuallyRef.current) {
+          setFsNo(info.nextFsNo)
+        }
+      })
+      .catch(() => {})
+      .finally(() => setIsLoadingNextFs(false))
     setReferenceNo("")
     setSaleDate(getLocalDateString())
     setPsCalcDate(getLocalDateString())
@@ -940,6 +1144,7 @@ export default function SalesIssued() {
     setStagedTradePaperName("")
     setStagedTradePaperUrl("")
     setStagedPaymentAdvices([])
+    setStagedWhtReceipts([])
 
     if (preselectedSo && preselectedSo.id) {
       setSelectedSoId(preselectedSo.id)
@@ -1122,7 +1327,8 @@ export default function SalesIssued() {
 
       const loadedTaxRate = Number(full.vat_rate !== undefined ? full.vat_rate : (full.tax_rate !== undefined ? full.tax_rate : 0))
       setTaxRate(loadedTaxRate)
-      const matchingTaxOption = TAX_TYPE_OPTIONS.find((o) => o.rate === loadedTaxRate && o.id !== "CUSTOM")
+      const byRuleId = full.tax_rule_id ? dynamicTaxOptions.find((o) => o.id === full.tax_rule_id) : undefined
+      const matchingTaxOption = byRuleId || dynamicTaxOptions.find((o) => Number(o.rate) === loadedTaxRate && o.id !== "CUSTOM")
       if (matchingTaxOption) {
         setTaxRuleType(matchingTaxOption.id)
         setCustomTaxRateInput(String(loadedTaxRate))
@@ -1130,6 +1336,17 @@ export default function SalesIssued() {
         setTaxRuleType("CUSTOM")
         setCustomTaxRateInput(String(loadedTaxRate))
       }
+
+      const loadedApplyWht = Boolean(full.apply_wht || Number(full.wht_amount || 0) > 0)
+      const loadedWhtRate = loadedApplyWht
+        ? Number(full.wht_rate !== undefined && full.wht_rate !== null ? full.wht_rate : (full.subtotal && Number(full.subtotal) > 0 && full.wht_amount ? Math.round((Number(full.wht_amount) / Number(full.subtotal)) * 10000) / 100 : 2))
+        : (dynamicWhtOptions[0]?.rate && dynamicWhtOptions[0].rate > 0 ? dynamicWhtOptions[0].rate : 2)
+      setApplyWht(loadedApplyWht)
+      setWhtRate(loadedWhtRate)
+      setCustomWhtRateInput(String(loadedWhtRate))
+      const matchedWhtOpt = dynamicWhtOptions.find((o) => Number(o.rate) === loadedWhtRate && o.id !== "CUSTOM_WHT")
+      setWhtRuleId(matchedWhtOpt ? matchedWhtOpt.id : "CUSTOM_WHT")
+      void financeStore.loadFromApi(true)
       
       const mappedItems = (full.items && full.items.length > 0 ? full.items : [blankItem()]).map((item: any) => {
         const qty = Number(item.quantity || item.qty || 1)
@@ -1167,7 +1384,8 @@ export default function SalesIssued() {
 
       const allProds = erp.getProducts()
       const itemSubtotal = mappedItems.reduce((s: number, itm: any) => s + Number(itm.amount || 0), 0)
-      const itemVat = Math.round(itemSubtotal * (loadedTaxRate / 100))
+      const itemVat = Math.round(itemSubtotal * (loadedTaxRate / 100) * 100) / 100
+      const itemWht = loadedApplyWht ? Math.max(0, Math.round(Number(full.wht_amount ?? (itemSubtotal * (loadedWhtRate / 100))) * 100) / 100) : 0
       const itemCostTotal = calculateTotalCost(mappedItems, allProds)
       const def = buildDefaultSalesCOALines(
         (full.payment_type || "Cash") as "Cash" | "Credit",
@@ -1176,7 +1394,8 @@ export default function SalesIssued() {
         itemVat,
         full.customer_name || "",
         itemCostTotal,
-        mappedItems[0]?.item_name
+        mappedItems[0]?.item_name,
+        itemWht
       )
 
       if (loadedEntries && (loadedEntries.revenue_lines || loadedEntries.cogs_lines || loadedEntries.debit_lines || loadedEntries.cogs_debit_lines)) {
@@ -1280,11 +1499,24 @@ export default function SalesIssued() {
           } else {
             setStagedPaymentAdvices([])
           }
+          if (res.whtReceipts && res.whtReceipts.length > 0) {
+            setStagedWhtReceipts(
+              res.whtReceipts.map((r) => ({
+                id: r.id,
+                name: r.name,
+                url: r.url,
+                size: r.fileSize,
+              }))
+            )
+          } else {
+            setStagedWhtReceipts([])
+          }
         })
         .catch(() => {
           setStagedTradePaperName("")
           setStagedTradePaperUrl("")
           setStagedPaymentAdvices([])
+          setStagedWhtReceipts([])
         })
         .finally(() => setIsDocsLoading(false))
 
@@ -1343,7 +1575,7 @@ export default function SalesIssued() {
   const openRecordPayment = (issue: SalesIssue) => {
     const paymentsForIssue = financeStore.getPaymentsForSalesIssue(issue.id)
     const paidVal = paymentsForIssue.reduce((s, p) => s + p.amount, 0) || Number(issue.amount_paid || 0)
-    const totalVal = Number(issue.total_amount || 0)
+    const totalVal = getIssueNetCollectible(issue)
     const dueVal = Number(Math.max(0, totalVal - paidVal).toFixed(2))
 
     setPayingIssue(issue)
@@ -1410,7 +1642,7 @@ export default function SalesIssued() {
 
     const paymentsForIssue = financeStore.getPaymentsForSalesIssue(payingIssue.id)
     const alreadyPaid = paymentsForIssue.reduce((s, p) => s + p.amount, 0) || Number(payingIssue.amount_paid || 0)
-    const totalVal = Number(payingIssue.total_amount || 0)
+    const totalVal = getIssueNetCollectible(payingIssue)
     const currentDue = Number(Math.max(0, totalVal - alreadyPaid).toFixed(2))
 
     if (numAmount > currentDue + 0.01) {
@@ -1617,8 +1849,16 @@ export default function SalesIssued() {
   }, [isProcessingService, psFeeResult.totalFee, items])
 
   const vatRate = taxRate
-  const vatAmount = useMemo(() => Math.round(subtotal * (vatRate / 100)), [subtotal, vatRate])
-  const grandTotal = useMemo(() => subtotal + vatAmount, [subtotal, vatAmount])
+  const vatAmount = useMemo(() => Math.round(subtotal * (vatRate / 100) * 100) / 100, [subtotal, vatRate])
+  const grandTotal = useMemo(() => Math.round((subtotal + vatAmount) * 100) / 100, [subtotal, vatAmount])
+  const whtAmount = useMemo(
+    () => (applyWht && whtRate > 0 ? Math.round(subtotal * (whtRate / 100) * 100) / 100 : 0),
+    [applyWht, whtRate, subtotal]
+  )
+  const netReceivable = useMemo(
+    () => Math.max(0, Math.round((grandTotal - whtAmount) * 100) / 100),
+    [grandTotal, whtAmount]
+  )
 
   // Track previous warehouse, payment type, and item name to know when a fundamental category change occurred
   const prevWarehouseIdRef = useRef<string>(warehouseId)
@@ -1639,7 +1879,7 @@ export default function SalesIssued() {
     prevFirstItemRef.current = firstItemName
 
     const itemCostTotal = isProcessingService ? 0 : calculateTotalCost(items, products)
-    const def = buildDefaultSalesCOALines(paymentType, warehouseId, subtotal, vatAmount, customerName, itemCostTotal, firstItemName)
+    const def = buildDefaultSalesCOALines(paymentType, warehouseId, subtotal, vatAmount, customerName, itemCostTotal, firstItemName, whtAmount)
 
     if (isProcessingService) {
       if (whChanged || ptChanged || siDebitLines.length === 0 || siCreditLines.length === 0) {
@@ -1660,13 +1900,21 @@ export default function SalesIssued() {
       return
     }
 
-    // 1. Non-destructive Debit lines sync
+    // 1. Non-destructive Debit lines sync (Bank/AR + WHT Asset)
+    const whtAcc = financeStore.getMappedAccount("sales_wht_withheld", "1320-06-01")
+    const whtCode = whtAcc?.code || "1320-06-01"
+    const isWhtDrLine = (l: SplitLineItem) =>
+      (l.accountCode || "").trim() === whtCode ||
+      (l.accountId || "").trim() === whtCode ||
+      (l.description || "").toLowerCase().includes("withholding tax")
+
     setSiDebitLines((prevDebits) => {
       const cleanWh = String(warehouseId || "").trim().toUpperCase()
       const isExportSale = cleanWh.startsWith("WH1") || cleanWh.includes("EXP") || cleanWh.includes("PROCESSING") || isWH1(warehouseId, warehouses) || isProcessingService
+      const primaryDebits = prevDebits.filter((l) => !isWhtDrLine(l))
 
-      if (prevDebits.length <= 1) {
-        const single = prevDebits[0] || def.debitLines[0]
+      if (primaryDebits.length <= 1) {
+        const single = primaryDebits[0] || def.debitLines[0]
         const singleCode = (single?.accountCode || single?.accountId || "").trim()
         const expectedDr = def.debitLines[0]
         const isArAccount = singleCode.startsWith("1300-")
@@ -1674,28 +1922,35 @@ export default function SalesIssued() {
 
         let shouldReplaceAccount = false
         if (paymentType === "Credit") {
-          // If previous was a cash account or wrong AR account for warehouse scope (e.g. 1300-03 on export or 1300-01 on domestic)
           if (isCashAccount || (isExportSale && singleCode === "1300-03") || (!isExportSale && singleCode === "1300-01")) {
             shouldReplaceAccount = true
           }
         } else {
-          // If paymentType is Cash but single line is an AR account
           if (isArAccount) {
             shouldReplaceAccount = true
           }
         }
 
-        if (shouldReplaceAccount && expectedDr) {
-          return [{
-            ...expectedDr,
-            amount: grandTotal,
-          }]
+        const primaryLine = shouldReplaceAccount && expectedDr
+          ? { ...expectedDr, amount: netReceivable }
+          : { ...single, amount: netReceivable }
+
+        if (applyWht && whtAmount > 0) {
+          const existingWht = prevDebits.find(isWhtDrLine)
+          const whtLine: SplitLineItem = existingWht
+            ? { ...existingWht, description: `Withholding Tax Receivable (${whtRate}%)`, amount: whtAmount }
+            : {
+                id: `dr-wht-${Date.now()}`,
+                accountId: whtAcc?.id || whtCode,
+                accountCode: whtCode,
+                accountName: whtAcc?.name || "WITHOLD TAX RECIVABLE",
+                description: `Withholding Tax Receivable (${whtRate}%)`,
+                amount: whtAmount,
+              }
+          return [primaryLine, whtLine]
         }
 
-        return [{
-          ...single,
-          amount: grandTotal,
-        }]
+        return [primaryLine]
       }
       // For multi-line debit allocations, do NOT scale proportionally while typing; keep user-entered amounts
       return prevDebits
@@ -1878,6 +2133,10 @@ export default function SalesIssued() {
       errors.paymentAdvice = "Payment Advice (deposit receipt / bank slip) is mandatory for Cash sales issues."
     }
 
+    if (applyWht && whtRate > 0 && stagedWhtReceipts.length === 0) {
+      errors.whtReceipt = "Withholding Tax (WHT) Receipt is mandatory whenever Withholding Tax is applied."
+    }
+
     const validItems: SalesIssueItem[] = isProcessingService
       ? [
           {
@@ -1970,9 +2229,14 @@ export default function SalesIssued() {
             payment_type: paymentType,
             items: validItems,
             subtotal,
+            tax_rule_id: taxRuleType,
             vat_rate: vatRate,
             vat_amount: vatAmount,
             tax_amount: vatAmount,
+            apply_wht: applyWht,
+            wht_rate: applyWht ? whtRate : 0,
+            wht_amount: whtAmount,
+            net_receivable: netReceivable,
             total_amount: grandTotal,
             account_entries,
           } as any)
@@ -2008,9 +2272,14 @@ export default function SalesIssued() {
             payment_type: paymentType,
             items: validItems,
             subtotal,
+            tax_rule_id: taxRuleType,
             vat_rate: vatRate,
             vat_amount: vatAmount,
             tax_amount: vatAmount,
+            apply_wht: applyWht,
+            wht_rate: applyWht ? whtRate : 0,
+            wht_amount: whtAmount,
+            net_receivable: netReceivable,
             total_amount: grandTotal,
             account_entries,
           } as any)
@@ -2068,6 +2337,25 @@ export default function SalesIssued() {
           }
         }
 
+        if (issueId && stagedWhtReceipts.length > 0) {
+          try {
+            await saveWhtReceipts({
+              salesIssueId: issueId,
+              salesOrderId: resolvedSoId || referenceNo.trim() || undefined,
+              fsNo: fsNo.trim(),
+              invoiceId: `INV-SI-${issueId}`,
+              receipts: stagedWhtReceipts.map((r) => ({
+                fileName: r.name,
+                fileUrl: r.url,
+                fileSize: r.size,
+              })),
+              uploadedBy: "Sales Officer",
+            })
+          } catch (docErr) {
+            console.warn("WHT receipt upload notice:", docErr)
+          }
+        }
+
         if (autoPost && issueId) {
           let postSucceeded = false
           try {
@@ -2120,7 +2408,11 @@ export default function SalesIssued() {
         setFormOpen(false)
         await load()
       } catch (err) {
-        showToast("Save failed", "warning", err instanceof Error ? err.message : "Could not save sales issue.")
+        const msg = err instanceof Error ? err.message : "Could not save sales issue."
+        if (msg.toLowerCase().includes("already exists") || msg.toLowerCase().includes("duplicate")) {
+          setIssueFormErrors((prev) => ({ ...prev, fsNo: msg }))
+        }
+        showToast("Save failed", "warning", msg)
       } finally {
         setIsSaving(false)
       }
@@ -2169,18 +2461,11 @@ export default function SalesIssued() {
     })
   }
 
+  const [deletingIssue, setDeletingIssue] = useState<SalesIssue | null>(null)
+  const [isDeletingIssue, setIsDeletingIssue] = useState(false)
+
   const doDelete = (issue: SalesIssue) => {
-    confirm({
-      title: "Delete Draft?",
-      message: `Delete ${issue.fs_no || issue.id}? Only draft records can be deleted.`,
-      isDestructive: true,
-      confirmLabel: "Delete",
-      onConfirm: async () => {
-        await deleteSalesIssue(issue.id || issue.fs_no)
-        showToast("Draft deleted", "success", `${issue.fs_no || issue.id} removed.`)
-        await load()
-      },
-    })
+    setDeletingIssue(issue)
   }
 
   const isSuperAdmin = (user?.roles || []).includes("superadmin")
@@ -2298,7 +2583,9 @@ export default function SalesIssued() {
                       (row.reference_no && (inv.sales_order_id === row.reference_no || inv.invoice_number?.includes(row.reference_no)))
                   )
                   const paymentsForIssue = financeStore.getPaymentsForSalesIssue(row.id, row.fs_no, row.reference_no)
-                  const totalAmt = Number(row.total_amount || matchingInvoice?.total || 0)
+                  const totalAmt = getIssueNetCollectible(row) || Number(matchingInvoice?.net_receivable ?? matchingInvoice?.total ?? 0)
+                  const grossAmt = Number(row.total_amount || matchingInvoice?.total || totalAmt)
+                  const rowWhtAmt = Number(row.wht_amount || 0)
                   const paidFromPayments = paymentsForIssue.reduce((s, p) => s + Number(p.amount || 0), 0)
                   const paidAmt = isCash ? totalAmt : Math.max(Number(row.amount_paid || 0), Number(matchingInvoice?.amount_paid || 0), paidFromPayments)
                   const dueAmt = isCash ? 0 : Number(Math.max(0, totalAmt - paidAmt).toFixed(2))
@@ -2394,7 +2681,14 @@ export default function SalesIssued() {
                           money(row.items?.[0]?.unit_price || 0)
                         )}
                       </td>
-                      <td style={{ width: `${salesTable.colWidths.total_amount}px` }} className="px-3 py-3 text-right font-mono text-xs font-black truncate">{money(row.total_amount)}</td>
+                      <td style={{ width: `${salesTable.colWidths.total_amount}px` }} className="px-3 py-3 text-right font-mono text-xs font-black">
+                        <div>{money(grossAmt)}</div>
+                        {rowWhtAmt > 0 && (
+                          <div className="text-[10px] font-bold text-amber-700 leading-tight mt-0.5" title={`WHT Deducted: -ETB ${money(rowWhtAmt)}`}>
+                            Net: {money(totalAmt)}
+                          </div>
+                        )}
+                      </td>
                       <td style={{ width: `${salesTable.colWidths._actions}px` }} className="py-4 px-2 text-center whitespace-nowrap overflow-hidden">
                         <div className="flex items-center justify-center gap-1.5 flex-nowrap" onClick={(e) => e.stopPropagation()}>
                           {!isCash && dueAmt > 0 && (
@@ -2434,6 +2728,18 @@ export default function SalesIssued() {
                               <Send className="size-3 text-emerald-700" /> Post
                             </button>
                           )}
+                          <button
+                            type="button"
+                            onClick={() => doDelete(row)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 font-extrabold text-[11px] transition-all border border-rose-200/80 active:scale-95 shadow-2xs cursor-pointer"
+                            title={
+                              String(row.status || "").toLowerCase() === "posted"
+                                ? "Delete Posted Sales Issue & Reverse Stock/GL"
+                                : "Delete Sales Issue"
+                            }
+                          >
+                            <Trash2 className="size-3 text-rose-600" /> Delete
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -2499,7 +2805,7 @@ export default function SalesIssued() {
                   title={isPostedEditing ? `Edit Posted Sales Issue (${editing.fs_no})` : `Edit Sales Issue (${editing.fs_no})`}
                   subtitle={isPostedEditing ? "Stock balances are locked. Update reference documentation and notes." : "Amount is calculated automatically per row."}
                   onClose={() => setFormOpen(false)}
-                  onRequestDelete={editing.status === "Draft" ? () => doDelete(editing) : undefined}
+                  onRequestDelete={() => doDelete(editing)}
                   deleteLabel="Delete Sales Issue"
                 />
               ) : (
@@ -2518,7 +2824,7 @@ export default function SalesIssued() {
               {editing && (editing.payment_type || "Cash") === "Credit" && (
                 (() => {
                   const issuePayments = financeStore.getPaymentsForSalesIssue(editing.id)
-                  const totalAmt = Number(editing.total_amount || 0)
+                  const totalAmt = getIssueNetCollectible(editing)
                   const paidAmt = issuePayments.reduce((s, p) => s + p.amount, 0) || Number(editing.amount_paid || 0)
                   const dueAmt = Number(Math.max(0, totalAmt - paidAmt).toFixed(2))
                   const pct = totalAmt > 0 ? Math.min(100, Math.round((paidAmt / totalAmt) * 100)) : 0
@@ -2757,29 +3063,99 @@ export default function SalesIssued() {
 
               {/* HEADER FIELDS */}
               <div className="grid gap-4 md:grid-cols-3">
-                <label>
-                  <span className="mb-1 block text-xs font-black uppercase text-zinc-500">FS No *</span>
-                  <input 
-                    value={fsNo} 
-                    onChange={(e) => {
-                      setFsNo(e.target.value)
-                      setIssueFormErrors((prev) => {
-                        const next = { ...prev }
-                        delete next.fsNo
-                        return next
-                      })
-                    }} 
-                    className={`h-10 w-full rounded-xl border px-3 font-mono text-xs font-black transition-colors ${
-                      issueFormErrors.fsNo ? "border-rose-400 bg-rose-50 text-rose-900" : "border-zinc-200 bg-white"
-                    }`} 
-                    placeholder="FS-2026-XXXX" 
-                  />
+                <div>
+                  <label className="block">
+                    <span className="mb-1 flex items-center justify-between text-xs font-black uppercase text-zinc-500">
+                      <span>FS No *</span>
+                      {!editing && isLoadingNextFs && (
+                        <span className="text-[10px] font-semibold normal-case text-zinc-400">Syncing sequence...</span>
+                      )}
+                    </span>
+                    <input
+                      value={fsNo}
+                      onChange={(e) => {
+                        fsEditedManuallyRef.current = true
+                        setFsNo(e.target.value)
+                        setIssueFormErrors((prev) => {
+                          const next = { ...prev }
+                          delete next.fsNo
+                          return next
+                        })
+                      }}
+                      className={`h-10 w-full rounded-xl border px-3 font-mono text-xs font-black transition-colors ${
+                        issueFormErrors.fsNo ? "border-rose-400 bg-rose-50 text-rose-900" : "border-zinc-200 bg-white"
+                      }`}
+                      placeholder={suggestedFsInfo?.nextFsNo || "00000676"}
+                    />
+                  </label>
                   {issueFormErrors.fsNo && (
                     <span className="text-[10px] font-bold text-rose-600 mt-1 block">
                       ⚠️ {issueFormErrors.fsNo}
                     </span>
                   )}
-                </label>
+                  {!editing && suggestedFsInfo && (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px] font-semibold">
+                      {(() => {
+                        const trimmed = fsNo.trim()
+                        const isFiscalFmt = /^\d{8}$/.test(trimmed)
+                        const isSuggested = trimmed === suggestedFsInfo.nextFsNo
+                        if (isSuggested && suggestedFsInfo.subsequentManualCount > 0) {
+                          return (
+                            <>
+                              <span className="text-amber-700">
+                                Fiscal base <span className="font-mono font-bold">{suggestedFsInfo.lastFiscalFsNo}</span> +{" "}
+                                {suggestedFsInfo.subsequentManualCount} manual issue(s) since {suggestedFsInfo.lastSaleDate || "last"}
+                              </span>
+                              {suggestedFsInfo.plainNextFsNo !== suggestedFsInfo.nextFsNo && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    fsEditedManuallyRef.current = true
+                                    setFsNo(suggestedFsInfo.plainNextFsNo)
+                                  }}
+                                  className="px-1.5 py-0.5 rounded bg-zinc-100 hover:bg-zinc-200 text-zinc-700 font-mono font-bold border border-zinc-200 cursor-pointer"
+                                  title="Use straight +1 if physical machine did not advance during downtime"
+                                >
+                                  Use {suggestedFsInfo.plainNextFsNo} (+1)
+                                </button>
+                              )}
+                            </>
+                          )
+                        }
+                        if (isSuggested) {
+                          return (
+                            <span className="text-zinc-500">
+                              {suggestedFsInfo.lastFiscalFsNo
+                                ? `Last fiscal FS: ${suggestedFsInfo.lastFiscalFsNo} · Auto-incremented (+1)`
+                                : "Starting 8-digit fiscal sequence"}
+                            </span>
+                          )
+                        }
+                        return (
+                          <>
+                            <span className={isFiscalFmt ? "text-amber-700" : "text-blue-700"}>
+                              {!trimmed
+                                ? "Enter a receipt number or reset to suggested"
+                                : isFiscalFmt
+                                ? `Fiscal override — next issue continues from ${trimmed}`
+                                : "Manual / handwritten format — counted toward next fiscal gap"}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                fsEditedManuallyRef.current = false
+                                setFsNo(suggestedFsInfo.nextFsNo)
+                              }}
+                              className="px-1.5 py-0.5 rounded bg-zinc-100 hover:bg-zinc-200 text-zinc-700 font-mono font-bold border border-zinc-200 cursor-pointer"
+                            >
+                              Reset to {suggestedFsInfo.nextFsNo}
+                            </button>
+                          </>
+                        )
+                      })()}
+                    </div>
+                  )}
+                </div>
                 <label>
                   <span className="mb-1 block text-xs font-black uppercase text-zinc-500">Reference / SO No</span>
                   <input value={referenceNo} onChange={(e) => setReferenceNo(e.target.value)} className="h-10 w-full rounded-xl border border-zinc-200 bg-white px-3 font-mono text-xs font-bold" placeholder="REF-XXXX or SO-XXXX" />
@@ -2925,7 +3301,11 @@ export default function SalesIssued() {
                       </div>
                     </div>
 
-                    <div className={`grid gap-3 ${paymentType === "Cash" && !isProcessingService ? "grid-cols-1 md:grid-cols-2" : "grid-cols-1"}`}>
+                    <div className={`grid gap-3 ${
+                      ((paymentType === "Cash" || Boolean(stagedPaymentAdvices.length > 0 || (editing && (editing.payment_type || "Cash") === "Credit"))) && !isProcessingService) || applyWht
+                        ? "grid-cols-1 md:grid-cols-2"
+                        : "grid-cols-1"
+                    }`}>
                       <div className={`p-3 rounded-xl border shadow-sm space-y-1.5 transition-colors ${
                         issueFormErrors.tradePaper 
                           ? "bg-rose-50/40 border-rose-400" 
@@ -3113,6 +3493,140 @@ export default function SalesIssued() {
                           {issueFormErrors.paymentAdvice && (
                             <span className="text-[10px] font-bold text-rose-600 mt-1 block">
                               ⚠️ {issueFormErrors.paymentAdvice}
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Dedicated Withholding Tax (WHT) Receipt Card - Shown on BOTH Cash and Credit whenever WHT is enabled */}
+                      {applyWht && (
+                        <div className={`p-3 rounded-xl border shadow-sm space-y-2 transition-colors ${
+                          issueFormErrors.whtReceipt
+                            ? "bg-rose-50/40 border-rose-400"
+                            : "bg-amber-50/30 border-amber-200"
+                        }`}>
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-bold text-zinc-800 flex items-center gap-1.5">
+                              <Receipt className="size-3.5 text-amber-600" /> Withholding Tax (WHT) Receipt
+                              <span className="text-[10px] font-mono text-zinc-500 font-normal">
+                                ({stagedWhtReceipts.length}/5 max)
+                              </span>
+                            </span>
+                            {stagedWhtReceipts.length > 0 ? (
+                              <span className="text-[9px] font-black bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full">
+                                {stagedWhtReceipts.length} Attached
+                              </span>
+                            ) : (
+                              <span className="text-[9px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-full">
+                                Required for WHT ({whtRate}%)
+                              </span>
+                            )}
+                          </div>
+
+                          <p className="text-[10px] font-medium text-zinc-600">
+                            Attach the Withholding Tax certificate / receipt ({whtRate}% — ETB {money(whtAmount)}). Required for both Cash and Credit WHT issues.
+                          </p>
+
+                          {stagedWhtReceipts.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5 pt-0.5">
+                              {stagedWhtReceipts.map((doc, idx) => (
+                                <div
+                                  key={idx}
+                                  className="flex items-center gap-1.5 bg-white border border-amber-200 rounded-lg px-2 py-1 text-[11px] font-medium text-zinc-700 shadow-2xs"
+                                >
+                                  <FileCheck className="size-3 text-amber-600 shrink-0" />
+                                  <span className="max-w-[140px] truncate font-mono text-[10px]" title={doc.name}>
+                                    {doc.name}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setPreviewDocUrl(doc.url)
+                                      setPreviewDocName(doc.name || `WHT Receipt ${idx + 1}`)
+                                    }}
+                                    className="text-emerald-700 hover:text-emerald-800 hover:bg-emerald-50 rounded p-0.5 cursor-pointer"
+                                    title="Preview WHT receipt"
+                                  >
+                                    <Eye className="size-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setStagedWhtReceipts((prev) => prev.filter((_, i) => i !== idx))
+                                    }}
+                                    className="text-zinc-400 hover:text-rose-600 hover:bg-rose-50 rounded p-0.5 cursor-pointer"
+                                    title="Remove WHT receipt"
+                                  >
+                                    <X className="size-3" />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          {stagedWhtReceipts.length < 5 && (
+                            <div className="pt-1">
+                              <label className="cursor-pointer px-3 py-1.5 rounded-lg bg-amber-700 text-white font-bold text-[11px] hover:bg-amber-800 inline-flex items-center gap-1.5 shrink-0 transition-colors">
+                                <Upload className="size-3" />
+                                <span>{isUploadingWhtReceipt ? "Uploading..." : stagedWhtReceipts.length === 0 ? "Upload WHT Receipt" : "Add More WHT Files"}</span>
+                                <input
+                                  type="file"
+                                  multiple
+                                  accept="image/*,.pdf"
+                                  disabled={isUploadingWhtReceipt}
+                                  className="hidden"
+                                  onChange={async (e) => {
+                                    const files = Array.from(e.target.files || [])
+                                    if (files.length === 0) return
+                                    if (stagedWhtReceipts.length + files.length > 5) {
+                                      showToast("Limit Exceeded", "warning", "Maximum 5 Withholding Tax receipt files allowed.")
+                                      e.target.value = ""
+                                      return
+                                    }
+                                    for (const f of files) {
+                                      const valErr = validateFileForUpload(f)
+                                      if (valErr) {
+                                        showToast("Invalid File", "warning", valErr)
+                                        e.target.value = ""
+                                        return
+                                      }
+                                    }
+                                    try {
+                                      setIsUploadingWhtReceipt(true)
+                                      const uploaded: Array<{ name: string; url: string; size?: number }> = []
+                                      for (const file of files) {
+                                        const uploadRes = await uploadFile(file, "sales_issued")
+                                        if (uploadRes.url.startsWith("data:")) {
+                                          throw new Error("Base64 upload rejected. File must be hosted.")
+                                        }
+                                        uploaded.push({
+                                          name: uploadRes.originalName || file.name,
+                                          url: uploadRes.url,
+                                          size: uploadRes.size,
+                                        })
+                                      }
+                                      setStagedWhtReceipts((prev) => [...prev, ...uploaded])
+                                      setIssueFormErrors((prev) => {
+                                        const next = { ...prev }
+                                        delete next.whtReceipt
+                                        return next
+                                      })
+                                    } catch (err: any) {
+                                      console.warn("WHT receipt upload failed:", err)
+                                      showToast("Upload Failed", "warning", err.message || "Could not upload WHT receipt.")
+                                    } finally {
+                                      setIsUploadingWhtReceipt(false)
+                                      e.target.value = ""
+                                    }
+                                  }}
+                                />
+                              </label>
+                            </div>
+                          )}
+
+                          {issueFormErrors.whtReceipt && (
+                            <span className="text-[10px] font-bold text-rose-600 mt-1 block">
+                              ⚠️ {issueFormErrors.whtReceipt}
                             </span>
                           )}
                         </div>
@@ -3474,58 +3988,115 @@ export default function SalesIssued() {
                 )}
               </div>
 
-              {/* Tax Selection & Real-Time Calculation Bar */}
-              <div className="mt-4 p-3.5 rounded-2xl bg-zinc-50 border border-zinc-200 grid grid-cols-1 lg:grid-cols-12 gap-3 items-center">
-                {/* Left: Tax Rule Selection (5 columns on lg) */}
-                <div className="lg:col-span-5 flex flex-wrap items-center gap-2 min-w-0">
-                  <span className="text-zinc-700 text-xs font-black uppercase tracking-wider shrink-0">Tax:</span>
-                  <div className="flex items-center gap-2 flex-1 min-w-[150px] max-w-full">
-                    <select
-                      value={taxRuleType}
-                      onChange={(e) => handleTaxTypeChange(e.target.value)}
-                      className="h-9 px-3 py-1 bg-white border border-zinc-300 rounded-xl text-xs font-bold text-zinc-900 shadow-2xs focus:border-emerald-600 focus:outline-none cursor-pointer flex-1 min-w-0 truncate"
-                    >
-                      {dynamicTaxOptions.map((opt) => (
-                        <option key={opt.id} value={opt.id}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                    {taxRuleType === "CUSTOM" && (
-                      <div className="flex items-center gap-1 bg-white border border-zinc-300 rounded-xl px-2.5 h-9 shrink-0">
+              {/* Tax & Withholding Tax (WHT) Selection + Real-Time Calculation Bar */}
+              <div className="mt-4 p-3.5 rounded-2xl bg-zinc-50 border border-zinc-200 space-y-3">
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center">
+                  {/* Left: Additive Tax & Withholding Tax Selection */}
+                  <div className="lg:col-span-5 space-y-2 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-zinc-700 text-xs font-black uppercase tracking-wider shrink-0 w-10">Tax:</span>
+                      <div className="flex items-center gap-2 flex-1 min-w-[150px] max-w-full">
+                        <select
+                          value={taxRuleType}
+                          onChange={(e) => handleTaxTypeChange(e.target.value)}
+                          className="h-9 px-3 py-1 bg-white border border-zinc-300 rounded-xl text-xs font-bold text-zinc-900 shadow-2xs focus:border-emerald-600 focus:outline-none cursor-pointer flex-1 min-w-0 truncate"
+                        >
+                          {dynamicTaxOptions.map((opt) => (
+                            <option key={opt.id} value={opt.id}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                        {taxRuleType === "CUSTOM" && (
+                          <div className="flex items-center gap-1 bg-white border border-zinc-300 rounded-xl px-2.5 h-9 shrink-0">
+                            <input
+                              type="number"
+                              min="0"
+                              max="100"
+                              step="0.1"
+                              value={customTaxRateInput}
+                              onChange={(e) => handleCustomTaxChange(e.target.value)}
+                              className="w-12 text-right text-xs font-black font-mono focus:outline-none"
+                              placeholder="0"
+                            />
+                            <span className="text-xs font-bold text-zinc-500">%</span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Withholding Tax (WHT Deduction) Row */}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer text-xs font-black uppercase tracking-wider text-zinc-700 shrink-0">
                         <input
-                          type="number"
-                          min="0"
-                          max="100"
-                          step="0.1"
-                          value={customTaxRateInput}
-                          onChange={(e) => handleCustomTaxChange(e.target.value)}
-                          className="w-12 text-right text-xs font-black font-mono focus:outline-none"
-                          placeholder="0"
+                          type="checkbox"
+                          checked={applyWht}
+                          onChange={(e) => handleWhtToggle(e.target.checked)}
+                          className="size-4 accent-amber-600 rounded cursor-pointer"
                         />
-                        <span className="text-xs font-bold text-zinc-500">%</span>
+                        <span>Apply WHT</span>
+                      </label>
+                      {applyWht && (
+                        <div className="flex items-center gap-2 flex-1 min-w-[150px]">
+                          <select
+                            value={whtRuleId}
+                            onChange={(e) => handleWhtRuleChange(e.target.value)}
+                            className="h-9 px-3 py-1 bg-white border border-amber-300 rounded-xl text-xs font-bold text-zinc-900 shadow-2xs focus:border-amber-600 focus:outline-none cursor-pointer flex-1 min-w-0 truncate"
+                          >
+                            {dynamicWhtOptions.map((opt) => (
+                              <option key={opt.id} value={opt.id}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                          {whtRuleId === "CUSTOM_WHT" && (
+                            <div className="flex items-center gap-1 bg-white border border-amber-300 rounded-xl px-2.5 h-9 shrink-0">
+                              <input
+                                type="number"
+                                min="0"
+                                max="100"
+                                step="0.1"
+                                value={customWhtRateInput}
+                                onChange={(e) => handleCustomWhtChange(e.target.value)}
+                                className="w-12 text-right text-xs font-black font-mono focus:outline-none"
+                                placeholder="2"
+                              />
+                              <span className="text-xs font-bold text-zinc-500">%</span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Right: Summary Cards */}
+                  <div className={`lg:col-span-7 grid gap-2 ${applyWht ? "grid-cols-2 sm:grid-cols-5" : "grid-cols-2 sm:grid-cols-4"}`}>
+                    <div className="px-2.5 py-1.5 rounded-xl bg-zinc-100 border border-zinc-200 text-center">
+                      <span className="text-zinc-400 text-[9px] uppercase font-black block tracking-wider">Total Qty</span>
+                      <span className="font-mono font-black text-zinc-800 text-xs truncate block">{totalQuantity.toLocaleString()}</span>
+                    </div>
+                    <div className="px-2.5 py-1.5 rounded-xl bg-zinc-100 border border-zinc-200 text-center">
+                      <span className="text-zinc-400 text-[9px] uppercase font-black block tracking-wider">Subtotal</span>
+                      <span className="font-mono font-black text-zinc-800 text-xs truncate block">ETB {money(subtotal)}</span>
+                    </div>
+                    <div className="px-2.5 py-1.5 rounded-xl bg-zinc-100 border border-zinc-200 text-center">
+                      <span className="text-zinc-400 text-[9px] uppercase font-black block tracking-wider">{taxRate > 0 ? `Tax (+${taxRate}%)` : "Tax (0%)"}</span>
+                      <span className="font-mono font-black text-zinc-800 text-xs truncate block">ETB {money(vatAmount)}</span>
+                    </div>
+                    {applyWht && (
+                      <div className="px-2.5 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-center">
+                        <span className="text-amber-700 text-[9px] uppercase font-black block tracking-wider">WHT (-{whtRate}%)</span>
+                        <span className="font-mono font-black text-amber-800 text-xs truncate block">-ETB {money(whtAmount)}</span>
                       </div>
                     )}
-                  </div>
-                </div>
-
-                {/* Right: 4-Column Summary Cards (7 columns on lg) */}
-                <div className="lg:col-span-7 grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  <div className="px-2.5 py-1.5 rounded-xl bg-zinc-100 border border-zinc-200 text-center">
-                    <span className="text-zinc-400 text-[9px] uppercase font-black block tracking-wider">Total Qty</span>
-                    <span className="font-mono font-black text-zinc-800 text-xs truncate block">{totalQuantity.toLocaleString()}</span>
-                  </div>
-                  <div className="px-2.5 py-1.5 rounded-xl bg-zinc-100 border border-zinc-200 text-center">
-                    <span className="text-zinc-400 text-[9px] uppercase font-black block tracking-wider">Subtotal</span>
-                    <span className="font-mono font-black text-zinc-800 text-xs truncate block">ETB {money(subtotal)}</span>
-                  </div>
-                  <div className="px-2.5 py-1.5 rounded-xl bg-zinc-100 border border-zinc-200 text-center">
-                    <span className="text-zinc-400 text-[9px] uppercase font-black block tracking-wider">{taxRate > 0 ? `Tax (${taxRate}%)` : "Tax (0%)"}</span>
-                    <span className="font-mono font-black text-zinc-800 text-xs truncate block">ETB {money(vatAmount)}</span>
-                  </div>
-                  <div className="px-2.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 shadow-2xs text-center">
-                    <span className="text-emerald-700 text-[9px] uppercase font-black block tracking-wider">Total Payable</span>
-                    <span className="font-mono font-black text-emerald-800 text-xs truncate block">ETB {money(grandTotal)}</span>
+                    <div className="px-2.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 shadow-2xs text-center">
+                      <span className="text-emerald-700 text-[9px] uppercase font-black block tracking-wider">
+                        {applyWht ? (paymentType === "Credit" ? "Net Credit AR" : "Net Cash Paid") : "Total Payable"}
+                      </span>
+                      <span className="font-mono font-black text-emerald-800 text-xs truncate block">
+                        ETB {money(applyWht ? netReceivable : grandTotal)}
+                      </span>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -3620,7 +4191,7 @@ export default function SalesIssued() {
               {/* Financial State KPI Header */}
               {(() => {
                 const paymentsForIssue = financeStore.getPaymentsForSalesIssue(payingIssue.id)
-                const totalAmt = Number(payingIssue.total_amount || 0)
+                const totalAmt = getIssueNetCollectible(payingIssue)
                 const paidAmt = paymentsForIssue.reduce((s, p) => s + p.amount, 0) || Number(payingIssue.amount_paid || 0)
                 const dueAmt = Number(Math.max(0, totalAmt - paidAmt).toFixed(2))
                 const currentInputAmt = parseFloat(payAmount) || 0
@@ -3837,6 +4408,61 @@ export default function SalesIssued() {
         isOpen={!!printingIssue}
         issue={printingIssue}
         onClose={() => setPrintingIssue(null)}
+      />
+
+      {/* Sales Issue Delete & Reversal Confirmation / Governance Modal */}
+      <RecordDeleteModal
+        isOpen={!!deletingIssue}
+        title={String(deletingIssue?.status || "").toLowerCase() === "posted" ? "Delete Posted Sales Issue?" : "Delete Sales Issue?"}
+        recordId={deletingIssue?.id || deletingIssue?.fs_no}
+        recordName={
+          deletingIssue
+            ? `${deletingIssue.fs_no || deletingIssue.id} — ${deletingIssue.customer_name || "Customer"} (ETB ${Number(deletingIssue.total_amount || 0).toLocaleString()})`
+            : ""
+        }
+        resourceType="sales_issues"
+        warehouseId={deletingIssue?.warehouse_id}
+        description={
+          String(deletingIssue?.status || "").toLowerCase() === "posted"
+            ? "This will permanently delete this Sales Issue, reverse stock deductions across batches and products, remove generated Invoices, Payments, GL Journal Entries, and attached documents, and revert the linked Sales Order status."
+            : "This will permanently delete this Sales Issue record and any draft line items."
+        }
+        isDeleting={isDeletingIssue}
+        onClose={() => {
+          if (isDeletingIssue) return
+          setDeletingIssue(null)
+        }}
+        onRequestSubmitted={() => {
+          setDeletingIssue(null)
+          setFormOpen(false)
+          setEditing(null)
+        }}
+        onConfirmDelete={async () => {
+          if (!deletingIssue) return
+          const isPostedIssue = String(deletingIssue.status || "").toLowerCase() === "posted"
+          setIsDeletingIssue(true)
+          try {
+            await deleteSalesIssue(deletingIssue.id || deletingIssue.fs_no)
+            await load()
+            await Promise.allSettled([
+              financeStore.loadFromApi(true),
+              erp.loadInventoryData(true),
+              erp.loadSalesData(true),
+            ])
+            showToast(
+              isPostedIssue ? "Sales Issue Deleted & Reversed" : "Sales Issue Deleted",
+              "success",
+              `${deletingIssue.fs_no || deletingIssue.id} and linked records were removed.`
+            )
+            setDeletingIssue(null)
+            setFormOpen(false)
+            setEditing(null)
+          } catch (err: any) {
+            showToast("Deletion Failed", "warning", err?.message || "Failed to delete sales issue.")
+          } finally {
+            setIsDeletingIssue(false)
+          }
+        }}
       />
     </div>
   )

@@ -410,3 +410,43 @@ inventoryRouter.delete(quarantineRoutes.map((r) => `${r}/:id`), requireSuperadmi
     next(err)
   }
 })
+
+// ── 7. Daily Report Transactions Ledger & Super Admin Notifications ──────────
+inventoryRouter.get(
+  ["/inventory/daily-report", "/inventory/daily_report", "/daily-report"],
+  requireInventoryMutation,
+  async (req, res, next) => {
+    try {
+      const result = await inventoryService.getDailyReportTransactions(req.query, req.user)
+      res.status(result.status).json(result.body)
+    } catch (err) {
+      next(err)
+    }
+  }
+)
+
+inventoryRouter.get(
+  ["/inventory/transaction-notifications", "/admin/transaction-notifications"],
+  requireSuperadmin,
+  async (req, res, next) => {
+    try {
+      const result = await inventoryService.getTransactionNotifications(req.query, req.user)
+      res.status(result.status).json(result.body)
+    } catch (err) {
+      next(err)
+    }
+  }
+)
+
+inventoryRouter.get(
+  ["/inventory/pharma-supplier-report", "/inventory/supplier-report"],
+  requireInventoryMutation,
+  async (req, res, next) => {
+    try {
+      const result = await inventoryService.getPharmaSupplierReport(req.query, req.user)
+      res.status(result.status).json(result.body)
+    } catch (err) {
+      next(err)
+    }
+  }
+)

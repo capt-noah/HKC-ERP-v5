@@ -81,6 +81,9 @@ export default function SalesIssuePrintModal({
   const vat = Number((issue as any).vat_amount ?? (issue as any).vat ?? 0)
   const discount = Number((issue as any).discount_amount ?? (issue as any).discount ?? 0)
   const grandTotal = subtotal + vat - discount
+  const whtAmount = Number((issue as any).wht_amount || 0)
+  const whtRate = Number((issue as any).wht_rate || 0)
+  const netReceivable = Number((issue as any).net_receivable ?? Math.max(0, grandTotal - whtAmount))
 
   const printOptions: PrintSalesIssueOptions = {
     fsNo: issue.fs_no || "",
@@ -277,7 +280,15 @@ export default function SalesIssuePrintModal({
               <div className="flex justify-between p-2.5 border-b border-zinc-100"><span className="text-zinc-600 font-bold">Subtotal</span><strong className="font-mono">{money(subtotal)}</strong></div>
               <div className="flex justify-between p-2.5 border-b border-zinc-100"><span className="text-zinc-600 font-bold">VAT</span><strong className="font-mono">{money(vat)}</strong></div>
               {discount > 0 && <div className="flex justify-between p-2.5 border-b border-zinc-100"><span className="text-zinc-600 font-bold">Discount</span><strong className="font-mono">{money(discount)}</strong></div>}
-              <div className="flex justify-between p-3 bg-zinc-950 text-white font-black text-sm"><span>Grand Total</span><strong className="font-mono">ETB {money(grandTotal)}</strong></div>
+              {whtAmount > 0 ? (
+                <>
+                  <div className="flex justify-between p-2.5 border-b border-zinc-100"><span className="text-zinc-700 font-bold">Gross Total</span><strong className="font-mono">{money(grandTotal)}</strong></div>
+                  <div className="flex justify-between p-2.5 border-b border-zinc-100 bg-amber-50/50 text-amber-800"><span className="font-bold">WHT Deducted ({whtRate}%)</span><strong className="font-mono">-{money(whtAmount)}</strong></div>
+                  <div className="flex justify-between p-3 bg-zinc-950 text-white font-black text-sm"><span>Net {issue.payment_type === "Credit" ? "Credit Receivable" : "Cash Paid"}</span><strong className="font-mono">ETB {money(netReceivable)}</strong></div>
+                </>
+              ) : (
+                <div className="flex justify-between p-3 bg-zinc-950 text-white font-black text-sm"><span>Grand Total</span><strong className="font-mono">ETB {money(grandTotal)}</strong></div>
+              )}
             </div>
           </div>
         </div>

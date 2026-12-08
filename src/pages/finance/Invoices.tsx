@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from "react"
+import { useSearchParams } from "react-router-dom"
 import { 
   Plus, 
   Search, 
@@ -52,7 +53,15 @@ export default function Invoices() {
   const bankAccounts = store.getAccounts().filter((a) => !a.is_group && ((a?.code || "").startsWith("1000") || a.account_type === "Asset"))
 
   // Top Level Search and Filters
-  const [searchQuery, setSearchQuery] = useState("")
+  const [searchParams] = useSearchParams()
+  const initialInvSearch = searchParams.get("search") || ""
+  const [searchQuery, setSearchQuery] = useState(initialInvSearch)
+  useEffect(() => {
+    const q = searchParams.get("search")
+    if (q !== null && q !== searchQuery) {
+      setSearchQuery(q)
+    }
+  }, [searchParams])
   const [filterType, setFilterType] = useState<"ALL" | "Sales" | "Purchase">("ALL")
   const [filterStatus, setFilterStatus] = useState<string>("ALL")
   const [filterDateRange, setFilterDateRange] = useState<string>("ALL")
@@ -233,8 +242,16 @@ export default function Invoices() {
   }, [activeInvoice?.id, activeInvoice?.amount_paid, activeInvoice?.purchase_order_id, activeInvoice?.voucher_no])
 
   // Aggregates
+  const getInvNetTotal = (inv: Partial<Invoice> | null | undefined) => {
+    if (!inv) return 0
+    if (inv.net_receivable !== undefined && inv.net_receivable !== null) return Number(inv.net_receivable)
+    const gross = Number(inv.total_amount ?? inv.total ?? 0)
+    const wht = Number(inv.wht_amount || 0)
+    return Math.max(0, Math.round((gross - wht) * 100) / 100)
+  }
+
   const totalReceivables = useMemo(() => {
-    return invoices.reduce((acc, inv) => acc + Number(inv.total_amount ?? inv.total ?? 0), 0)
+    return invoices.reduce((acc, inv) => acc + getInvNetTotal(inv), 0)
   }, [invoices])
 
   const totalCollected = useMemo(() => {
@@ -244,7 +261,7 @@ export default function Invoices() {
   const totalOutstandingDue = useMemo(() => {
     return invoices.reduce((acc, inv) => {
       const paid = inv.amount_paid || 0
-      const total = Number(inv.total_amount ?? inv.total ?? 0)
+      const total = getInvNetTotal(inv)
       return acc + Math.max(0, total - paid)
     }, 0)
   }, [invoices])
@@ -344,7 +361,7 @@ export default function Invoices() {
     const isPurchase = editingInvoice.invoice_type === "Purchase" || editingInvoice.party_type === "Supplier" || Boolean(editingInvoice.purchase_order_id)
     const numPay = parseFloat(editPayAmount)
     const hasPayment = !isNaN(numPay) && numPay > 0
-    const totalVal = Number(editingInvoice.total_amount ?? editingInvoice.total ?? 0)
+    const totalVal = getInvNetTotal(editingInvoice)
     const alreadyPaid = Number(editingInvoice.amount_paid || 0)
     const currentDue = Number(Math.max(0, totalVal - alreadyPaid).toFixed(2))
 
@@ -587,10 +604,10 @@ export default function Invoices() {
 
                   <div className="flex items-center gap-2">
                     {(() => {
-                      const totalVal = Number(activeInvoice.total_amount ?? activeInvoice.total ?? 0)
+                      const netVal = getInvNetTotal(activeInvoice)
                       const paidVal = Number(activeInvoice.amount_paid ?? 0)
-                      const dueVal = Number(activeInvoice.balance_due ?? Math.max(0, totalVal - paidVal))
-                      const pct = totalVal > 0 ? Math.min(100, Math.round((paidVal / totalVal) * 100)) : 0
+                      const dueVal = Number(activeInvoice.balance_due ?? Math.max(0, netVal - paidVal))
+                      const pct = netVal > 0 ? Math.min(100, Math.round((paidVal / netVal) * 100)) : 0
                       const isPaid = activeInvoice.status === "Paid" || dueVal <= 0
 
                       if (isPaid) {
@@ -635,13 +652,16 @@ export default function Invoices() {
                 {/* Itemized Table & Financial Summary */}
                 {(() => {
                   const totalVal = Number(activeInvoice.total_amount ?? activeInvoice.total ?? 0)
+                  const whtVal = Number(activeInvoice.wht_amount || 0)
+                  const whtRateVal = Number(activeInvoice.wht_rate || 0)
+                  const netVal = getInvNetTotal(activeInvoice)
                   const lineItemsSum = (activeInvoice.line_items || []).reduce((s, i) => s + (Number(i.line_total) || (Number(i.quantity) * Number(i.unit_price)) || 0), 0)
                   const subtotalVal = Number(activeInvoice.subtotal !== undefined ? activeInvoice.subtotal : (lineItemsSum > 0 ? lineItemsSum : totalVal))
                   const discVal = Number(activeInvoice.discount_amount ?? 0)
                   const taxVal = Number(activeInvoice.tax_amount !== undefined ? activeInvoice.tax_amount : (totalVal > subtotalVal ? totalVal - subtotalVal : 0))
                   const paidVal = Number(activeInvoice.amount_paid ?? 0)
-                  const dueVal = Number(activeInvoice.balance_due ?? Math.max(0, totalVal - paidVal))
-                  const pct = totalVal > 0 ? Math.min(100, Math.round((paidVal / totalVal) * 100)) : 0
+                  const dueVal = Number(activeInvoice.balance_due ?? Math.max(0, netVal - paidVal))
+                  const pct = netVal > 0 ? Math.min(100, Math.round((paidVal / netVal) * 100)) : 0
                   const recordedTaxRate = activeInvoice.tax_rate !== undefined
                     ? activeInvoice.tax_rate
                     : (subtotalVal > 0 && taxVal > 0 ? Math.round((taxVal / Math.max(1, subtotalVal - discVal)) * 100) : 0)
@@ -722,6 +742,12 @@ export default function Invoices() {
                         {discVal > 0 && <div className="flex justify-between text-emerald-700 font-bold"><span>Discount Applied</span><span className="font-mono">-{activeInvoice.currency} {discVal.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span></div>}
                         <div className="flex justify-between text-zinc-600"><span>Tax ({recordedTaxRate > 0 ? `VAT ${recordedTaxRate}%` : "No Tax (0%)"})</span><span className="font-mono">{activeInvoice.currency} {taxVal.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span></div>
                         <div className="flex justify-between font-black text-zinc-950 text-sm pt-2 border-t border-zinc-200"><span>Total Billed</span><span className="font-mono">{activeInvoice.currency} {totalVal.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span></div>
+                        {whtVal > 0 && (
+                          <>
+                            <div className="flex justify-between font-bold text-amber-700"><span>WHT Deducted ({whtRateVal}%)</span><span className="font-mono">-{activeInvoice.currency} {whtVal.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span></div>
+                            <div className="flex justify-between font-black text-zinc-900"><span>Net Collectible</span><span className="font-mono">{activeInvoice.currency} {netVal.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span></div>
+                          </>
+                        )}
                         <div className="flex justify-between font-bold text-emerald-700"><span>Cumulative Amount Paid</span><span className="font-mono">{activeInvoice.currency} {paidVal.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span></div>
                         <div className="flex justify-between font-black text-rose-700 text-sm"><span>Outstanding Balance Due</span><span className="font-mono">{activeInvoice.currency} {dueVal.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span></div>
                       </div>
