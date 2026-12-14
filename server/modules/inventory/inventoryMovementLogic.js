@@ -92,6 +92,10 @@ export async function recordMovement(body = {}, tableName = "stock_movements") {
   if (!normalized.movement_date) {
     normalized.movement_date = getLocalDateString()
   }
+  if (tableName === "stock_movements" && validCols?.has("intake_date") && !normalized.intake_date
+    && ["RECEIPT", "INBOUND", "ENTRY", "OPENING_BALANCE"].includes(String(normalized.movement_type || "").toUpperCase())) {
+    normalized.intake_date = normalized.movement_date
+  }
 
   return await withTransaction(async (conn) => {
     const insertCols = Object.keys(normalized).filter((k) => k !== "created_at" && k !== "updated_at" && (!validCols || validCols.has(k)))

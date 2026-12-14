@@ -16,6 +16,7 @@ interface HkcDocsTableProps {
 
 const columns: TableColumn[] = [
   { key: "shipmentId", label: "Shipment ID", align: "left" },
+  { key: "billNumber", label: "Bill Number", align: "left" },
   { key: "itemsDescription", label: "Items Description", align: "left" },
   { key: "type", label: "Type", align: "left" },
   { key: "date", label: "Date", align: "left" },
@@ -33,10 +34,12 @@ export default function HkcDocsTable({
   const [previewDoc, setPreviewDoc] = useState<{ fileName: string; fileUrl: string } | null>(null)
   
   const filtered = useMemo(() => {
+    const term = searchQuery.trim().toLowerCase()
     return records.filter((r) => {
       const matchesSearch =
-        (r.shipmentId || "").toLowerCase().includes(searchQuery.toLowerCase()) ||
-        (r.itemsDescription || "").toLowerCase().includes(searchQuery.toLowerCase())
+        (r.shipmentId || "").toLowerCase().includes(term) ||
+        (r.billNumber || "").toLowerCase().includes(term) ||
+        (r.itemsDescription || "").toLowerCase().includes(term)
       const matchesType = typeFilter === "ALL" || r.type === typeFilter
       return matchesSearch && matchesType
     })
@@ -44,6 +47,7 @@ export default function HkcDocsTable({
 
   const table = useResizableTable(columns, filtered, {
     shipmentId: 160,
+    billNumber: 140,
     itemsDescription: 320,
     type: 110,
     date: 120,
@@ -65,7 +69,7 @@ export default function HkcDocsTable({
   return (
     <>
       <TableScrollWrapper>
-        <table className="w-full text-left border-collapse table-fixed">
+        <table className="w-full text-left border-collapse table-fixed" style={{ minWidth: Object.values(table.colWidths).reduce((total, width) => total + width, 0) }}>
           <thead>
             <tr className="bg-black/[0.02] border-b border-zinc-200/40 text-[10px] font-black tracking-wider text-zinc-400 uppercase">
               {columns.map((col) => (
@@ -107,6 +111,10 @@ export default function HkcDocsTable({
                     {/* Shipment ID */}
                     <td className="px-3 py-4 whitespace-nowrap font-mono font-black text-zinc-900 truncate">
                       {record.shipmentId}
+                    </td>
+
+                    <td className="px-3 py-4 truncate whitespace-nowrap font-mono text-zinc-800" title={record.billNumber ?? undefined}>
+                      {record.billNumber}
                     </td>
 
                     {/* Items Description */}

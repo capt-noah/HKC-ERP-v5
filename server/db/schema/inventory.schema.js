@@ -1,4 +1,4 @@
-import { mysqlTable, varchar, timestamp, decimal, text, int } from "drizzle-orm/mysql-core"
+import { mysqlTable, varchar, timestamp, decimal, text, int, date } from "drizzle-orm/mysql-core"
 import { relations } from "drizzle-orm"
 
 export const warehouses = mysqlTable("warehouses", {
@@ -118,6 +118,7 @@ export const stockMovements = mysqlTable("stock_movements", {
   notes: text("notes"),
   performedBy: varchar("performed_by", { length: 191 }),
   movementDate: varchar("movement_date", { length: 50 }).notNull(),
+  intakeDate: date("intake_date", { mode: "string" }),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 })

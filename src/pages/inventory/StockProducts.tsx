@@ -48,7 +48,6 @@ import StockBinCardPrintModal from "@/components/stock/StockBinCardPrintModal"
 import WH1ReceivingVoucherPrintModal from "@/components/stock/WH1ReceivingVoucherPrintModal"
 import WH1ChildMovementLedger from "@/components/stock/WH1ChildMovementLedger"
 import VeterinaryExportModal from "@/components/sales/VeterinaryExportModal"
-import PharmaSupplierPdfModal from "@/components/stock/PharmaSupplierPdfModal"
 import WH1AddMovementModal from "@/components/stock/WH1AddMovementModal"
 import { SupplierSelector } from "@/components/stock/SupplierSelector"
 import { getExpiryStatus, getExpiringItemsSummary } from "@/lib/expiryUtils"
@@ -261,7 +260,6 @@ export default function StockProducts() {
 
   // Regulatory Veterinary Export Modal State
   const [isExportModalOpen, setIsExportModalOpen] = useState(false)
-  const [isSupplierPdfModalOpen, setIsSupplierPdfModalOpen] = useState(false)
 
   // Edit/Delete Product state
   const [editingProduct, setEditingProduct] = useState<Product | null>(null)
@@ -670,6 +668,7 @@ export default function StockProducts() {
 
           const binEntryPayload: Omit<BinCardMovementEntry, "id"> = {
             date: intakeDate,
+            intakeDate,
             batchNo: entryBatch || `BATCH-${Date.now().toString().slice(-4)}`,
             voucherNo: entryBatch ? `BATCH-${entryBatch}` : `RCV-${Date.now().toString().slice(-6)}`,
             type: "entry",
@@ -785,6 +784,7 @@ export default function StockProducts() {
             id: initEntryId,
             type: "entry",
             date: initIntakeDate,
+            intakeDate: initIntakeDate,
             batchNo: addBatchNumber,
             qtyReceived: addTotalQuantity,
             qtyIssued: 0,
@@ -1220,7 +1220,7 @@ export default function StockProducts() {
         sku,
         voucherNo,
         customer,
-        supplierId: resolvedSupplierId,
+        supplierId: resolvedSupplierId ?? null,
         supplierName: targetSuppName,
         plateNumber,
         dosage,
@@ -1416,16 +1416,6 @@ export default function StockProducts() {
                       },
                     ]}
                     actions={[
-                      ...(hasCommercialStoreAccess
-                        ? [
-                            {
-                              label: "Supplier Report (PDF)",
-                              onClick: () => setIsSupplierPdfModalOpen(true),
-                              icon: <Download className="size-4" />,
-                              variant: "secondary" as const,
-                            },
-                          ]
-                        : []),
                       {
                         label: "Regulatory Export",
                         onClick: () => setIsExportModalOpen(true),
@@ -3165,6 +3155,9 @@ export default function StockProducts() {
         entry={binEntryModal.entry}
         onClose={() => setBinEntryModal({ isOpen: false, product: null, entry: null })}
         onSave={handleSaveBinEntry}
+        onSaveIntakeDate={async (productId, entryId, intakeDate) => {
+          await erp.updateBinCardEntry(productId, entryId, { intakeDate })
+        }}
         onDelete={handleDeleteBinEntry}
       />
 
@@ -3189,13 +3182,6 @@ export default function StockProducts() {
         products={products}
         salesIssues={[]}
         customers={erp.getCustomers()}
-      />
-
-      {/* MODAL: PHARMA SUPPLIER CATEGORIZATION PDF EXPORT */}
-      <PharmaSupplierPdfModal
-        isOpen={isSupplierPdfModalOpen}
-        onClose={() => setIsSupplierPdfModalOpen(false)}
-        defaultWarehouse={selectedWarehouse}
       />
 
       {/* MODAL: DELETE PRODUCT */}

@@ -116,6 +116,7 @@ export const purchaseOrders = mysqlTable("purchase_orders", {
 export const hkcDocRecords = mysqlTable("hkc_doc_records", {
   id: varchar("id", { length: 191 }).primaryKey(),
   shipmentId: varchar("shipment_id", { length: 100 }).default("").notNull(),
+  billNumber: varchar("bill_number", { length: 100 }),
   itemsDescription: text("items_description").notNull(),
   type: varchar("type", { length: 50 }).default("Import").notNull(),
   recordDate: date("record_date").notNull(),

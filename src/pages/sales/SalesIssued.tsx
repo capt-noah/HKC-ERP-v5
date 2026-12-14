@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, useRef } from "react"
 import { useSearchParams } from "react-router-dom"
-import { FileText, Plus, Send, Trash2, X, Download, Upload, CheckCircle2, Receipt, ArrowRight, Pencil, AlertCircle, Lock, ExternalLink, Eye, FileCheck } from "lucide-react"
+import { FileText, Plus, Send, Trash2, X, Download, Upload, CheckCircle2, Receipt, ArrowRight, Pencil, AlertCircle, Lock, ExternalLink, Eye, FileCheck, Search } from "lucide-react"
 import { FloatingNav } from "@/components/FloatingNav"
 import { GlassCard } from "@/components/GlassCard"
 import { SubPageNav } from "@/components/SubPageNav"
@@ -197,6 +197,7 @@ export default function SalesIssued() {
   const [printingIssue, setPrintingIssue] = useState<SalesIssue | null>(null)
   const [batchOptions, setBatchOptions] = useState<Record<number, AvailableBatch[]>>({})
   const [selectedSoId, setSelectedSoId] = useState<string | null>(null)
+  const [orderSearch, setOrderSearch] = useState("")
   const [issueFormErrors, setIssueFormErrors] = useState<Record<string, string>>({})
   const [fsNo, setFsNo] = useState("")
   const [suggestedFsInfo, setSuggestedFsInfo] = useState<NextFsNoInfo | null>(null)
@@ -532,16 +533,36 @@ export default function SalesIssued() {
   }, [isProcessingService, selectedPsOrder, psCalcDate, saleDate, psRates])
 
   const salesOrders = erp.getSalesOrders()
+  const allSalesIssues = erp.getSalesIssues()
 
   const evaluatedPendingSalesOrders = useMemo(() => {
     const customers = erp.getCustomers()
+    const issueOrderIds = new Set<string>()
+    const orderReferences = new Set<string>()
+    for (const issue of [...allSalesIssues, ...rows]) {
+      const linkedId = issue.sales_order_id || issue.salesOrderId
+      if (linkedId) issueOrderIds.add(String(linkedId).trim().toUpperCase())
+      for (const reference of String(issue.reference_no || issue.referenceNo || "").toUpperCase().match(/\bSO-[A-Z0-9-]+\b/g) || []) {
+        orderReferences.add(reference)
+      }
+    }
     return salesOrders.map((so) => {
-      const alreadyIssued = rows.some((row) => (row.sales_order_id && row.sales_order_id === so.id) || (row.reference_no && (row.reference_no === so.id || row.reference_no.includes(so.id))))
+      const persisted = so as typeof so & {
+        orderDate?: string
+        orderNumber?: string
+        order_date?: string
+        order_number?: string
+        createdAt?: string
+        created_at?: string
+      }
+      const orderId = so.id.trim().toUpperCase()
+      const alreadyIssued = issueOrderIds.has(orderId) || orderReferences.has(orderId)
       const delStatus = String(so.deliveryStatus || (so as any).delivery_status || "").trim().toLowerCase()
       const stage = String(so.stage || "").trim().toLowerCase()
-      const isFullyDelivered = delStatus === "fully delivered" || delStatus === "delivered" || stage === "shipped" || stage === "completed"
+      const isClosed = ["shipped", "completed", "delivered", "cancelled"].includes(stage)
+        || delStatus === "fully delivered" || delStatus === "delivered"
 
-      if (isFullyDelivered || alreadyIssued) {
+      if (isClosed || alreadyIssued) {
         return null
       }
 
@@ -565,14 +586,28 @@ export default function SalesIssued() {
 
       return {
         ...so,
+        pickerDate: (persisted.order_date || persisted.orderDate || so.date || "").slice(0, 10),
+        pickerCreatedAt: persisted.created_at || persisted.createdAt || "",
+        pickerOrderNumber: persisted.order_number || persisted.orderNumber || "",
         isFulfillable,
         lockReason,
       }
-    }).filter(Boolean) as (any)[]
-  }, [salesOrders, rows, erp])
+    }).filter((order) => order !== null).sort((a, b) =>
+      b.pickerDate.localeCompare(a.pickerDate)
+      || b.pickerCreatedAt.localeCompare(a.pickerCreatedAt)
+      || a.id.localeCompare(b.id)
+    )
+  }, [salesOrders, allSalesIssues, rows, erp])
 
   const fulfillableOrders = useMemo(() => evaluatedPendingSalesOrders.filter((s) => s.isFulfillable), [evaluatedPendingSalesOrders])
   const lockedOrders = useMemo(() => evaluatedPendingSalesOrders.filter((s) => !s.isFulfillable), [evaluatedPendingSalesOrders])
+  const orderSearchTerms = orderSearch.toLowerCase().trim().split(/\s+/).filter(Boolean)
+  const matchesOrderSearch = (order: (typeof evaluatedPendingSalesOrders)[number]) => {
+    const text = [order.id, order.pickerOrderNumber, order.customer, order.warehouse, ...order.items.map((item) => item.name)].join(" ").toLowerCase()
+    return orderSearchTerms.every((term) => text.includes(term))
+  }
+  const visibleFulfillableOrders = fulfillableOrders.filter(matchesOrderSearch)
+  const visibleLockedOrders = lockedOrders.filter(matchesOrderSearch)
 
   const canonicalWarehouseId = (value: string) => {
     if (value === "EXP-WH Processing" || value === "EXP-WH-PS") return "EXP-WH Processing"
@@ -1074,6 +1109,7 @@ export default function SalesIssued() {
   }, [page, pageSize, batchFilter, search])
 
   const openCreate = (preselectedSo?: any) => {
+    setOrderSearch("")
     void financeStore.loadFromApi(true)
     setEditing(null)
     setIssueFormErrors({})
@@ -2366,7 +2402,7 @@ export default function SalesIssued() {
             postSucceeded = true
           } catch (postErr) {
             showToast(
-              "Saved as Draft (Posting Notice)",
+              "Sales Issue saved. Posting needs review",
               "warning",
               postErr instanceof Error ? postErr.message : "Sales issue saved, but posting encountered an issue."
             )
@@ -2374,9 +2410,6 @@ export default function SalesIssued() {
 
           if (postSucceeded) {
             try {
-              if (resolvedSoId) {
-                erp.updateSalesOrderStage(resolvedSoId, "Shipped")
-              }
               await Promise.all([erp.loadInventoryData(true), erp.loadSalesData(true), financeStore.loadFromApi(true)])
             } catch (reloadErr) {
               console.warn("Background sync warning after post:", reloadErr)
@@ -2388,9 +2421,6 @@ export default function SalesIssued() {
             )
           }
         } else {
-          if (resolvedSoId) {
-            erp.updateSalesOrderStage(resolvedSoId, "Shipped")
-          }
           try {
             await Promise.all([erp.loadSalesData(true), financeStore.loadFromApi(true)])
           } catch (reloadErr) {
@@ -2442,15 +2472,6 @@ export default function SalesIssued() {
           if ((res as any)?.status >= 400 || (res as any)?.error) {
             throw new Error((res as any)?.error || "Could not post sales issue.")
           }
-          const refStr = issue.reference_no || ""
-          const matchingOrders = salesOrders.filter((so) => 
-            (issue.sales_order_id && issue.sales_order_id === so.id) ||
-            (refStr && (refStr.includes(so.id) || refStr === so.id))
-          )
-          matchingOrders.forEach((so) => {
-            erp.updateSalesOrderStage(so.id, "Shipped")
-          })
-
           showToast("Sales issue posted", "success", `${issue.fs_no || issue.id} posted, inventory stock reduced, and linked Sales Orders fulfilled.`)
           await Promise.all([erp.loadInventoryData(true), erp.loadSalesData(true), financeStore.loadFromApi(true)])
           await load()
@@ -2978,26 +2999,35 @@ export default function SalesIssued() {
               {/* SALES ORDER PULL SELECTOR (Only in create mode) */}
               {!editing && (fulfillableOrders.length > 0 || lockedOrders.length > 0) && (
                 <div className="mb-5 p-4 rounded-2xl bg-zinc-50 border border-zinc-200 space-y-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
                       <span className="text-xs font-black uppercase tracking-wider text-zinc-900 block">
-                        Pull from Approved Sales Orders ({fulfillableOrders.length} available)
+                        Pull from Approved Sales Orders ({visibleFulfillableOrders.length} available)
                       </span>
                       <span className="text-[11px] font-semibold text-zinc-500 block mt-0.5">
                         Selecting an approved order auto-populates Customer, Warehouse, Items, and Payment Terms.
                       </span>
                     </div>
-                    {selectedSoId && (
-                      <span className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
-                        1 order selected
-                      </span>
-                    )}
+                    <div className="ml-auto flex w-full flex-col items-end gap-1 sm:w-56">
+                      <label className="relative w-full">
+                        <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-zinc-400" aria-hidden="true" />
+                        <input
+                          type="search"
+                          aria-label="Search sales orders to pull"
+                          placeholder="Search orders"
+                          value={orderSearch}
+                          onChange={(event) => setOrderSearch(event.target.value)}
+                          className="h-8 w-full rounded-lg border border-zinc-200 bg-white pl-8 pr-2 text-xs font-semibold"
+                        />
+                      </label>
+                      {selectedSoId && <span className="text-[10px] font-bold text-emerald-700">{selectedSoId} selected</span>}
+                    </div>
                   </div>
 
                   {/* Fulfillable Orders (Single Selection) */}
-                  {fulfillableOrders.length > 0 && (
+                  {visibleFulfillableOrders.length > 0 && (
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-36 overflow-y-auto pr-1">
-                      {fulfillableOrders.map((so) => {
+                      {visibleFulfillableOrders.map((so) => {
                         const isSelected = selectedSoId === so.id
                         const isCredit = so.paymentType === "Credit"
                         return (
@@ -3023,7 +3053,7 @@ export default function SalesIssued() {
                                 </span>
                               </div>
                               <div className={`text-[10px] mt-0.5 ${isSelected ? "text-emerald-100" : "text-zinc-500"}`}>
-                                {so.warehouse} • ETB {Number(so.amount || 0).toLocaleString()} ({so.items.length} items)
+                                {so.pickerDate && `${formatDate(so.pickerDate)} • `}{so.warehouse} • ETB {Number(so.amount || 0).toLocaleString()} ({so.items.length} items)
                               </div>
                             </div>
                           </button>
@@ -3033,13 +3063,13 @@ export default function SalesIssued() {
                   )}
 
                   {/* Locked Orders (Pending Approval or Missing Files) */}
-                  {lockedOrders.length > 0 && (
+                  {visibleLockedOrders.length > 0 && (
                     <div className="pt-2 border-t border-zinc-200/80 space-y-1.5">
                       <span className="text-[10px] font-black uppercase tracking-wider text-zinc-400 block">
-                        Locked Orders — Cannot Fulfill Yet ({lockedOrders.length})
+                        Locked Orders — Cannot Fulfill Yet ({visibleLockedOrders.length})
                       </span>
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-28 overflow-y-auto pr-1">
-                        {lockedOrders.map((so) => (
+                        {visibleLockedOrders.map((so) => (
                           <div
                             key={so.id}
                             className="p-2.5 rounded-xl border border-zinc-200 bg-zinc-100/70 text-zinc-400 text-xs flex items-center justify-between opacity-75"
@@ -3057,6 +3087,9 @@ export default function SalesIssued() {
                         ))}
                       </div>
                     </div>
+                  )}
+                  {visibleFulfillableOrders.length === 0 && visibleLockedOrders.length === 0 && (
+                    <p className="px-1 py-2 text-xs text-zinc-500">No matching sales orders.</p>
                   )}
                 </div>
               )}

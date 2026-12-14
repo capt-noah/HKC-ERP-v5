@@ -426,11 +426,11 @@ inventoryRouter.get(
 )
 
 inventoryRouter.get(
-  ["/inventory/transaction-notifications", "/admin/transaction-notifications"],
+  ["/admin/daily-report-notification", "/inventory/transaction-notifications", "/admin/transaction-notifications"],
   requireSuperadmin,
   async (req, res, next) => {
     try {
-      const result = await inventoryService.getTransactionNotifications(req.query, req.user)
+      const result = await inventoryService.getDailyReportNotification(req.user)
       res.status(result.status).json(result.body)
     } catch (err) {
       next(err)

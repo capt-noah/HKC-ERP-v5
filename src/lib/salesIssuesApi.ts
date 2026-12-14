@@ -72,34 +72,42 @@ export interface AvailableBatch {
   unit_cost?: number
 }
 
-async function parseResponse(response: Response) {
-  const text = await response.text()
-  if (!text) return null
-  try {
-    return JSON.parse(text)
-  } catch {
-    return text
-  }
-}
-
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const authHeaders = getAuthHeaders()
   const sep = path.includes("?") ? "&" : "?"
   const cacheBustPath = `${path}${sep}_t=${Date.now()}`
-  const response = await fetch(`${API_BASE}${cacheBustPath}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      "Cache-Control": "no-cache",
-      Pragma: "no-cache",
-      ...authHeaders,
-      ...(init?.headers || {}),
-    },
-    cache: "no-store",
-  })
-  const body = await parseResponse(response)
+  const method = init?.method || "GET"
+  const endpoint = `${method} ${path.split("?")[0]}`
+  const checkBeforeRetry = method === "GET" ? "" : " Check the Sales Issue list before retrying."
+  let response: Response
+  let text: string
+  try {
+    response = await fetch(`${API_BASE}${cacheBustPath}`, {
+      ...init,
+      headers: {
+        ...(init?.body ? { "Content-Type": "application/json" } : {}),
+        "Cache-Control": "no-cache",
+        Pragma: "no-cache",
+        ...authHeaders,
+        ...(init?.headers || {}),
+      },
+      cache: "no-store",
+    })
+    text = await response.text()
+  } catch {
+    throw new Error(`The connection failed before ${endpoint} returned a complete response.${checkBeforeRetry}`)
+  }
+
+  let body
+  try {
+    body = JSON.parse(text)
+  } catch {
+    throw new Error(`The server returned an unexpected response for ${endpoint} (HTTP ${response.status}).${checkBeforeRetry}`)
+  }
   if (!response.ok) {
-    throw new Error(body?.error || body?.message || `Request failed with ${response.status}`)
+    const details = Array.isArray(body?.details) ? body.details.join(" ") : ""
+    const message = [body?.error || body?.message || "Request failed", details].filter(Boolean).join(" ")
+    throw new Error(`${message} (${endpoint}, HTTP ${response.status})`)
   }
   return body as T
 }

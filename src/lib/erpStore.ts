@@ -63,6 +63,7 @@ export interface BinCardMovementEntry {
   id: string
   type?: "entry" | "leave" | "quarantine" | "reject" | "processed" | "transfer_out"
   date: string
+  intakeDate?: string
   batchNo: string
   voucherNo?: string
   plateNumber?: string
@@ -124,7 +125,7 @@ export interface Product {
   wh1Entries?: WH1Entry[]
   binCardEntries?: BinCardMovementEntry[]
   origin: string
-  supplierId?: string
+  supplierId?: string | null
   supplierName: string
   inventoryAssetAccount?: string
   cogsAccount?: string
@@ -729,7 +730,7 @@ class ErpStore {
         const matchingMovements = (stockMovements || []).filter((sm: any) => sm.product_id === p.id || sm.productId === p.id)
         const mappedPharmaBinEntries: BinCardMovementEntry[] = matchingMovements.map((sm: any) => {
           const mType = String(sm.movement_type || sm.movementType || sm.type || "").toUpperCase()
-          const isReceipt = mType === "RECEIPT" || mType === "INBOUND" || mType === "ADJUSTMENT_IN" || mType === "TRANSFER_IN" || sm.type === "entry"
+          const isReceipt = ["RECEIPT", "INBOUND", "ENTRY", "OPENING_BALANCE", "ADJUSTMENT_IN", "TRANSFER_IN"].includes(mType)
           const isQuarantine = mType === "QUARANTINE" || sm.type === "quarantine"
           const isTransfer = mType === "TRANSFER" || mType === "TRANSFER_OUT" || sm.type === "transfer_out"
           const isIssue = mType === "ISSUE" || mType === "OUTBOUND" || mType === "DISPATCH" || mType === "ADJUSTMENT_OUT" || sm.type === "leave" || isTransfer
@@ -752,6 +753,7 @@ class ErpStore {
             id: sm.id,
             type: resolvedType as any,
             date: sm.movement_date || sm.date || sm.created_at?.slice(0, 10) || new Date().toISOString().slice(0, 10),
+            intakeDate: sm.intake_date || sm.intakeDate || undefined,
             batchNo: resolvedBatchNo,
             voucherNo: sm.reference_id || sm.reference || sm.voucherNo || undefined,
             qtyReceived,
@@ -3349,6 +3351,7 @@ class ErpStore {
         party: entry.party?.trim() || (isRec ? null : "Customer Dispatch"),
         performed_by: useAuthStore.getState().user?.fullname || "Warehouse Officer",
         movement_date: entry.date || new Date().toISOString().slice(0, 10),
+        intake_date: isRec ? (entry.intakeDate || entry.date) : undefined,
       })
       this.stockMovements = [movementLog, ...this.stockMovements]
     } else {
@@ -3396,6 +3399,18 @@ class ErpStore {
 
     const currentEntries = prod.binCardEntries || []
     const targetEntry = currentEntries.find((e) => e.id === entryId)
+    if (patch.intakeDate && Object.keys(patch).length === 1) {
+      if (!targetEntry) throw new Error("Stock receipt not found")
+      const saved = await updateResource<{ id: string; intake_date?: string; intakeDate?: string }>("stock_movements", entryId, { intake_date: patch.intakeDate })
+      const intakeDate = saved.intake_date || saved.intakeDate
+      if (!intakeDate) throw new Error("The database did not save the intake date.")
+      this.products = this.products.map((product) => product.id === productId ? {
+        ...product,
+        binCardEntries: currentEntries.map((entry) => entry.id === entryId ? { ...entry, intakeDate } : entry),
+      } : product)
+      this.notify()
+      return
+    }
     const rawUpdated = currentEntries.map((e) => {
       if (e.id !== entryId) return e
       return { ...e, ...patch }
@@ -3422,23 +3437,20 @@ class ErpStore {
     const isExport = isExportWarehouse(prod.warehouse, this.warehouses)
     if (!isExport) {
       // 1. Update stock_movements in MySQL
-      try {
-        await updateResource("stock_movements", entryId, {
-          quantity: entryQty,
-          unit_cost: unitCost,
-          unit_price: unitCost,
-          selling_price: sellingPrice,
-          balance_after: totalQuantity,
-          batch_no: patch.batchNo || targetEntry?.batchNo,
-          mfg_date: patch.mfgDate || targetEntry?.mfgDate,
-          expiry_date: patch.expiryDate || targetEntry?.expiryDate,
-          party: patch.party || targetEntry?.party,
-          notes: patch.remark || targetEntry?.remark,
-          movement_date: patch.date || targetEntry?.date,
-        } as any)
-      } catch (err) {
-        console.warn("Could not sync stock_movements update:", err)
-      }
+      await updateResource("stock_movements", entryId, {
+        quantity: entryQty,
+        unit_cost: unitCost,
+        unit_price: unitCost,
+        selling_price: sellingPrice,
+        balance_after: totalQuantity,
+        batch_no: patch.batchNo || targetEntry?.batchNo,
+        mfg_date: patch.mfgDate || targetEntry?.mfgDate,
+        expiry_date: patch.expiryDate || targetEntry?.expiryDate,
+        party: patch.party || targetEntry?.party,
+        notes: patch.remark || targetEntry?.remark,
+        movement_date: patch.date || targetEntry?.date,
+        intake_date: patch.intakeDate,
+      } as any)
 
       // 2. Update pharma_product_batches in MySQL
       const matchingBatch = (prod.batches || []).find((b) => b.batchNo === (patch.batchNo || targetEntry?.batchNo)) || prod.batches?.[0]
@@ -4729,6 +4741,7 @@ export interface HkcDocAttachment {
 export interface HkcDocRecord {
   id: string
   shipmentId: string
+  billNumber: string | null
   itemsDescription: string
   type: "Import" | "Export"
   date: string

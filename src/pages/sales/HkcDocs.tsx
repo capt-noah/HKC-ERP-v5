@@ -92,7 +92,7 @@ export default function HkcDocs() {
               subtitle={`Total: ${records.length} records in registry`}
               searchValue={searchQuery}
               onSearchChange={setSearchQuery}
-              searchPlaceholder="Search shipment ID, items description..."
+              searchPlaceholder="Shipment ID, bill number, or item..."
               onReload={fetchRecords}
               isReloading={isLoading}
               filters={[

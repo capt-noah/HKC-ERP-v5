@@ -122,6 +122,9 @@ const C = {
   blue: "\x1b[34m",
   bgRed: "\x1b[41m\x1b[37m\x1b[1m",
 }
+if (!process.stdout.isTTY || !process.stderr.isTTY || process.env.NO_COLOR !== undefined) {
+  for (const key of Object.keys(C)) C[key] = ""
+}
 
 function getMethodColor(method) {
   switch (method) {
@@ -177,15 +180,16 @@ export const logger = {
 
       const diff = process.hrtime(start)
       const durationMs = (diff[0] * 1e3 + diff[1] * 1e-6).toFixed(1)
-      const status = res.statusCode
+      const aborted = !res.writableFinished
+      const status = aborted ? 499 : res.statusCode
       const timestamp = formatTimestamp()
       const userInfo = extractUserFromReq(req)
 
-      const plainLine = `[${timestamp}] [${userInfo.role}] [${userInfo.username}] ${method} ${url} ${status} ${durationMs}ms`
+      const plainLine = `[${timestamp}] [${userInfo.role}] [${userInfo.username}] ${method} ${url} ${status} ${durationMs}ms${aborted ? " (connection closed before response finished)" : ""}`
 
       if (status >= 400) {
         // Highlight the ENTIRE row in bright bold red for instant visibility on failures
-        const failedConsoleLine = `${C.red}${C.bold}[${timestamp}] [${userInfo.role}] [${userInfo.username}] ${method} ${url} ${status} ${durationMs}ms${C.reset}`
+        const failedConsoleLine = `${C.red}${C.bold}${plainLine}${C.reset}`
         console.error(failedConsoleLine)
         writeToFile(errorLogPath, `${plainLine} - UA: ${req.headers["user-agent"] || "-"}`)
       } else {

@@ -28,3 +28,20 @@ export function formatLocalDateDisplay(dateStr) {
   }
   return String(dateStr)
 }
+
+const addisReportClock = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Africa/Addis_Ababa",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  hourCycle: "h23",
+})
+
+export function getDailyReportNotificationCutoff(now = new Date()) {
+  const { year, month, day, hour } = Object.fromEntries(
+    addisReportClock.formatToParts(now).map(({ type, value }) => [type, value])
+  )
+  const cutoffDate = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day) - (Number(hour) < 20 ? 1 : 0)))
+  return cutoffDate.toISOString().slice(0, 10)
+}

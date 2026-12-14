@@ -68,6 +68,8 @@ export interface DailyReportTransaction {
   date: string
   createdAt: string
   category: TransactionCategory
+  isSale?: boolean
+  saleDate?: string
   movementType: string
   productId: string
   productName: string
@@ -143,15 +145,12 @@ export async function fetchDailyReportTransactions(query: DailyReportQuery = {})
   return Array.isArray(data) ? data : []
 }
 
-export async function fetchTransactionNotifications(limit = 25): Promise<DailyReportTransaction[]> {
-  const res = await fetch(`${API_BASE}/api/inventory/transaction-notifications?limit=${limit}`, {
-    headers: getAuthHeaders(),
-  })
-  if (!res.ok || !(res.headers.get("content-type") || "").includes("application/json")) {
-    return []
-  }
-  const data = await res.json().catch(() => [])
-  return Array.isArray(data) ? data : []
+export async function fetchDailyReportNotification(): Promise<string | null> {
+  const data = await fetchDailyReportJson<{ date: string } | null>(
+    "/api/admin/daily-report-notification",
+    "Failed to load the daily report notification"
+  )
+  return typeof data?.date === "string" ? data.date : null
 }
 
 export interface PharmaSupplierRow {

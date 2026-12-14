@@ -42,7 +42,7 @@ import {
 
 import {
   getDailyReportTransactions,
-  getTransactionNotifications,
+  getDailyReportNotification,
   getPharmaSupplierReport,
 } from "./inventoryReportLogic.js"
 
@@ -86,7 +86,7 @@ export const inventoryService = {
 
   // Reporting & Notifications
   getDailyReportTransactions,
-  getTransactionNotifications,
+  getDailyReportNotification,
   getPharmaSupplierReport,
 }
 

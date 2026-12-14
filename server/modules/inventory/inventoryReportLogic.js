@@ -1,6 +1,7 @@
 import { pool } from "../../db/client.js"
 import { getAllWarehouses } from "../../utils/warehouseUtils.js"
-import { getLocalDateString } from "../../utils/dateUtils.js"
+import { getDailyReportNotificationCutoff, getLocalDateString } from "../../utils/dateUtils.js"
+import { createSupplierReportLookup, supplierNameKey } from "./supplierReportSuppliers.js"
 
 function canonicalWarehouseKey(val, warehouses = []) {
   if (!val) return ""
@@ -106,6 +107,8 @@ export async function getDailyReportTransactions(query = {}, user = null) {
       p.selling_price AS prod_selling_price,
       si.fs_no AS si_fs_no,
       si.reference_no AS si_reference_no,
+      si.status AS si_status,
+      si.sale_date AS si_sale_date,
       si.customer_name AS si_customer_name,
       si.payment_type AS si_payment_type,
       si.sales_order_id AS si_sales_order_id
@@ -131,13 +134,15 @@ export async function getDailyReportTransactions(query = {}, user = null) {
       ep.selling_price AS prod_selling_price,
       si.fs_no AS si_fs_no,
       si.reference_no AS si_reference_no,
+      si.status AS si_status,
+      si.sale_date AS si_sale_date,
       si.customer_name AS si_customer_name,
       si.payment_type AS si_payment_type,
       si.sales_order_id AS si_sales_order_id
     FROM export_warehouse_movements ewm
     LEFT JOIN export_products ep ON ep.id = ewm.product_id
     LEFT JOIN sales_issues si ON (
-      ewm.movement_type IN ('OUTBOUND_DISPATCH', 'ISSUE')
+      ewm.movement_type IN ('OUTBOUND_DISPATCH', 'ISSUE', 'OUTBOUND', 'DISPATCH')
       AND (si.fs_no = ewm.voucher_no OR si.id = ewm.voucher_no)
     )
     ORDER BY ewm.movement_date DESC, ewm.created_at DESC
@@ -360,6 +365,9 @@ export async function getDailyReportTransactions(query = {}, user = null) {
     if (scopedKeys && !scopedKeys.has(wh.canonicalKey)) continue
 
     const category = classifyPharmaMovement(r.movement_type)
+    const isSale = category === "SOLD" && (r.si_status != null
+      ? String(r.si_status).toUpperCase() === "POSTED"
+      : String(r.reference_type).toUpperCase() === "SALES_ISSUE")
     const isInflow = category === "ADDED" || category === "TRANSFER_IN" || category === "RELEASE"
     const qty = Math.abs(Number(r.quantity || 0))
     const unitCost = Number(r.unit_cost ?? r.prod_unit_cost ?? 0)
@@ -386,6 +394,8 @@ export async function getDailyReportTransactions(query = {}, user = null) {
         date: normalizeDateStr(r.movement_date, r.created_at),
         createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
         category,
+        isSale,
+        saleDate: isSale && r.si_sale_date ? normalizeDateStr(r.si_sale_date, null) : undefined,
         movementType: r.movement_type,
         productId: r.product_id,
         productName: r.prod_name || r.product_id,
@@ -398,7 +408,7 @@ export async function getDailyReportTransactions(query = {}, user = null) {
         warehouseType: "PHARMA_WH",
         quantity: qty,
         signedQuantity: isInflow ? qty : -qty,
-        balanceAfter: Number(r.balance_after ?? 0),
+        balanceAfter: r.balance_after == null ? null : Number(r.balance_after),
         batchNo: r.batch_no || "",
         mfgDate: r.mfg_date || "",
         expiryDate: r.expiry_date || "",
@@ -427,6 +437,9 @@ export async function getDailyReportTransactions(query = {}, user = null) {
     if (scopedKeys && !scopedKeys.has(wh.canonicalKey)) continue
 
     const category = classifyExportMovement(r.movement_type, r.reason)
+    const isSale = category === "SOLD" && (r.si_status != null
+      ? String(r.si_status).toUpperCase() === "POSTED"
+      : /^sales issue\b/i.test(String(r.reason || "").trim()))
     const isInflow = category === "ADDED"
     const rawQty = category === "ADJUSTMENT"
       ? Number(r.reject_quantity || Math.abs(Number(r.net_quantity || r.gross_quantity || 0)))
@@ -453,6 +466,8 @@ export async function getDailyReportTransactions(query = {}, user = null) {
         date: normalizeDateStr(r.movement_date, r.created_at),
         createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
         category,
+        isSale,
+        saleDate: isSale && r.si_sale_date ? normalizeDateStr(r.si_sale_date, null) : undefined,
         movementType: r.movement_type,
         productId: r.product_id,
         productName: r.prod_name || r.product_id,
@@ -519,15 +534,31 @@ export async function getDailyReportTransactions(query = {}, user = null) {
   return { status: 200, body: filtered }
 }
 
-export async function getTransactionNotifications(query = {}, user = null) {
+export async function getDailyReportNotification(user = null) {
   const userRoles = Array.isArray(user?.roles) ? user.roles : (user?.role ? [user.role] : [])
   if (!userRoles.includes("superadmin")) {
-    return { status: 403, body: { error: "Only Super Admin can access transaction notifications." } }
+    return { status: 403, body: { error: "Only Super Admin can access daily report notifications." } }
   }
 
-  const limit = Number(query.limit) > 0 ? Math.min(Number(query.limit), 50) : 25
-  const result = await getDailyReportTransactions({ limit }, user)
-  return result
+  const [rows] = await pool.query(`
+    SELECT DATE_FORMAT(si.sale_date, '%Y-%m-%d') AS date
+    FROM sales_issues si
+    WHERE UPPER(si.status) = 'POSTED' AND si.sale_date = ?
+      AND (
+        EXISTS (
+          SELECT 1 FROM stock_movements sm
+          WHERE sm.reference_type = 'SALES_ISSUE'
+            AND sm.movement_type IN ('ISSUE', 'OUTBOUND', 'DISPATCH', 'OUTBOUND_DISPATCH', 'LEAVE')
+            AND sm.reference_id IN (si.id, si.fs_no)
+        ) OR EXISTS (
+          SELECT 1 FROM export_warehouse_movements ewm
+          WHERE ewm.movement_type IN ('OUTBOUND_DISPATCH', 'ISSUE', 'OUTBOUND', 'DISPATCH')
+            AND ewm.voucher_no IN (si.id, si.fs_no)
+        )
+      )
+    LIMIT 1
+  `, [getDailyReportNotificationCutoff()])
+  return { status: 200, body: rows[0] ?? null }
 }
 
 export async function getPharmaSupplierReport(query = {}, user = null) {
@@ -541,37 +572,26 @@ export async function getPharmaSupplierReport(query = {}, user = null) {
     ? new Set(userWhIds.map((w) => canonicalWarehouseKey(w, warehouses)))
     : null
 
-  // Preload all pharma_products for supplier & packSize resolution (including transfer clones)
-  const [pharmaProds] = await pool.query(`
-    SELECT id, name, unit, warehouse_id, quantity_per_pack, supplier_id, supplier_name
-    FROM pharma_products
-  `)
-  const prodById = new Map()
+  const [[products], [batches], [suppliers], [receipts]] = await Promise.all([
+    pool.query("SELECT id, name, unit, warehouse_id, batch_no, quantity_per_pack, supplier_id, supplier_name FROM pharma_products"),
+    pool.query("SELECT id, product_id, batch_no FROM pharma_product_batches"),
+    pool.query("SELECT id, name FROM suppliers"),
+    pool.query(`
+      SELECT product_id, batch_no, party, notes FROM stock_movements
+      WHERE movement_type IN ('RECEIPT', 'INBOUND', 'ENTRY', 'OPENING_BALANCE') AND party IS NOT NULL
+    `),
+  ])
+  const supplierLookup = createSupplierReportLookup({
+    products, batches, suppliers, receipts,
+    warehouseKey: (value) => canonicalWarehouseKey(value, warehouses),
+  })
   const fallbackPackByName = new Map()
-  const fallbackSuppByName = new Map()
-  const availableSuppliersSet = new Set()
 
-  for (const p of pharmaProds) {
-    prodById.set(p.id, p)
+  for (const p of products) {
     const nameKey = String(p.name || "").trim().toLowerCase()
     const pack = Number(p.quantity_per_pack || 1)
     if (pack > 1 && !fallbackPackByName.has(nameKey)) {
       fallbackPackByName.set(nameKey, pack)
-    }
-    const supp = String(p.supplier_name || "").trim()
-    if (supp && supp.toLowerCase() !== "internal transfer") {
-      availableSuppliersSet.add(supp)
-      if (!fallbackSuppByName.has(nameKey)) {
-        fallbackSuppByName.set(nameKey, supp)
-      }
-    }
-  }
-
-  // Also include registered pharmaceutical suppliers
-  const [regSuppliers] = await pool.query(`SELECT name FROM suppliers`)
-  for (const s of regSuppliers) {
-    if (s.name && !/^(initial stock deposit)$/i.test(s.name.trim())) {
-      availableSuppliersSet.add(s.name.trim())
     }
   }
 
@@ -580,8 +600,12 @@ export async function getPharmaSupplierReport(query = {}, user = null) {
     SELECT
       sii.id AS line_id,
       sii.sales_issue_id,
-      COALESCE(sii.product_id, sii.item_id) AS prod_id,
+      sii.product_id AS prod_id,
+      sii.item_id,
       sii.item_name,
+      sii.batch_id,
+      sii.batch_no,
+      sii.batch_number,
       sii.quantity,
       sii.unit_price,
       sii.total_price,
@@ -593,15 +617,19 @@ export async function getPharmaSupplierReport(query = {}, user = null) {
       si.warehouse_id AS issue_warehouse_id,
       si.payment_type,
       si.payment_status,
-      si.status AS issue_status,
       si.total_amount AS issue_total_amount,
       inv.id AS invoice_id,
       inv.total_amount AS inv_total_amount,
       inv.amount_paid AS inv_amount_paid
     FROM sales_issue_items sii
     JOIN sales_issues si ON si.id = sii.sales_issue_id
-    LEFT JOIN invoices inv ON (inv.sales_issue_id = si.id OR inv.fs_no = si.fs_no)
-    WHERE (si.status IS NULL OR si.status != 'Cancelled')
+    LEFT JOIN invoices inv ON inv.id = (
+      SELECT candidate.id FROM invoices candidate
+      WHERE candidate.sales_issue_id = si.id OR candidate.fs_no = si.fs_no
+      ORDER BY (candidate.sales_issue_id = si.id) DESC, (candidate.id = CONCAT('INV-SI-', si.id)) DESC, candidate.id
+      LIMIT 1
+    )
+    WHERE UPPER(si.status) = 'POSTED'
     ORDER BY si.sale_date ASC, si.created_at ASC, sii.id ASC
   `)
 
@@ -630,14 +658,14 @@ export async function getPharmaSupplierReport(query = {}, user = null) {
     ? canonicalWarehouseKey(query.warehouse, warehouses)
     : null
   const targetSupplier = (query.supplier && query.supplier !== "ALL")
-    ? String(query.supplier).trim().toLowerCase()
+    ? supplierNameKey(query.supplier)
     : null
 
   const rows = []
 
   for (const r of issueItemRows) {
-    const prod = prodById.get(r.prod_id)
-    const rawWh = prod?.warehouse_id || r.issue_warehouse_id || "WH2"
+    const { product: prod, supplier } = supplierLookup.resolve(r)
+    const rawWh = r.issue_warehouse_id || prod?.warehouse_id || "WH2"
     const wh = resolveWarehouseInfo(rawWh, warehouses)
 
     // Filter strictly to Pharma warehouses
@@ -651,13 +679,9 @@ export async function getPharmaSupplierReport(query = {}, user = null) {
 
     const itemName = prod?.name || r.item_name || "Unknown Product"
     const nameKey = String(itemName).trim().toLowerCase()
-    const prodSupp = String(prod?.supplier_name || "").trim()
-    const resolvedSupplier =
-      (prodSupp && prodSupp.toLowerCase() !== "internal transfer" ? prodSupp : null) ||
-      fallbackSuppByName.get(nameKey) ||
-      "Unassigned Supplier"
+    const resolvedSupplier = supplier || "Unassigned Supplier"
 
-    if (targetSupplier && resolvedSupplier.toLowerCase() !== targetSupplier) continue
+    if (targetSupplier && supplierNameKey(resolvedSupplier) !== targetSupplier) continue
 
     const qty = Number(r.quantity || 0)
     const unitPrice = Number(r.unit_price || 0)
@@ -710,8 +734,9 @@ export async function getPharmaSupplierReport(query = {}, user = null) {
   // Group by supplier
   const groupMap = new Map()
   for (const row of rows) {
-    if (!groupMap.has(row.supplierName)) {
-      groupMap.set(row.supplierName, {
+    const supplierKey = supplierNameKey(row.supplierName)
+    if (!groupMap.has(supplierKey)) {
+      groupMap.set(supplierKey, {
         supplierName: row.supplierName,
         rows: [],
         totalCartons: 0,
@@ -720,8 +745,8 @@ export async function getPharmaSupplierReport(query = {}, user = null) {
         totalPaid: 0,
       })
     }
-    const g = groupMap.get(row.supplierName)
-    g.rows.push(row)
+    const g = groupMap.get(supplierKey)
+    g.rows.push({ ...row, supplierName: g.supplierName })
     g.totalCartons = Math.round((g.totalCartons + row.cartons) * 100) / 100
     g.totalQty = Math.round((g.totalQty + row.qty) * 100) / 100
     g.totalAmount = Math.round((g.totalAmount + row.total) * 100) / 100
@@ -750,7 +775,8 @@ export async function getPharmaSupplierReport(query = {}, user = null) {
     body: {
       groups,
       grandTotals,
-      availableSuppliers: Array.from(availableSuppliersSet).sort((a, b) => a.localeCompare(b)),
+      availableSuppliers: [...new Map(supplierLookup.availableSuppliers.map((name) => [supplierNameKey(name), name])).values()]
+        .sort((a, b) => a.localeCompare(b)),
     },
   }
 }

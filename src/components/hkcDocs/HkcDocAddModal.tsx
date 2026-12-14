@@ -21,6 +21,7 @@ export default function HkcDocAddModal({
 }: HkcDocAddModalProps) {
   const { showToast } = useFeedback()
   const [shipmentId, setShipmentId] = useState("")
+  const [billNumber, setBillNumber] = useState("")
   const [itemsDescription, setItemsDescription] = useState("")
   const [type, setType] = useState<"Import" | "Export">("Import")
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10))
@@ -77,8 +78,8 @@ export default function HkcDocAddModal({
       return
     }
 
-    if (!shipmentId.trim() || !itemsDescription.trim()) {
-      showToast("Validation failed", "warning", "Provide a shipment reference ID and items description.")
+    if (!shipmentId.trim() || !billNumber.trim() || !itemsDescription.trim()) {
+      showToast("Validation failed", "warning", "Enter the shipment ID, bill number, and items description.")
       return
     }
 
@@ -91,6 +92,7 @@ export default function HkcDocAddModal({
 
       const record = await createHkcDocRecord({
         shipmentId: shipmentId.trim(),
+        billNumber: billNumber.trim(),
         itemsDescription: itemsDescription.trim(),
         type,
         date,
@@ -100,6 +102,7 @@ export default function HkcDocAddModal({
       onSaveSuccess(record)
       onClose()
       setShipmentId("")
+      setBillNumber("")
       setItemsDescription("")
       setType("Import")
       setDate(new Date().toISOString().slice(0, 10))
@@ -145,6 +148,18 @@ export default function HkcDocAddModal({
             </label>
 
             <label className="space-y-1 block">
+              <span className="text-[11px] font-black uppercase text-zinc-700">Bill Number <span className="text-rose-600" aria-hidden="true">*</span></span>
+              <input
+                type="text"
+                required
+                maxLength={100}
+                value={billNumber}
+                onChange={(e) => setBillNumber(e.target.value)}
+                className="h-11 w-full border border-zinc-200 rounded-xl px-3 outline-none focus:border-emerald-500 font-mono text-zinc-800"
+              />
+            </label>
+
+            <label className="space-y-1 block">
               <span className="text-[11px] font-black uppercase text-zinc-700">Record Date <span className="text-rose-600">*</span></span>
               <input
                 type="date"
@@ -154,7 +169,7 @@ export default function HkcDocAddModal({
               />
             </label>
 
-            <label className="space-y-1 block md:col-span-2">
+            <label className="space-y-1 block">
               <span className="text-[11px] font-black uppercase text-zinc-700">Type <span className="text-rose-600">*</span></span>
               <select
                 value={type}

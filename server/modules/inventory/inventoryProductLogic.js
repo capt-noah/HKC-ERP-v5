@@ -159,6 +159,7 @@ function hydratePharmaProduct(productRow, batches = [], movements = []) {
       id: r.id,
       type: isQuarantine ? "quarantine" : isTransfer ? "transfer_out" : isReceipt ? "entry" : "leave",
       date: r.movementDate || r.movement_date || r.date || getLocalDateString(),
+      intakeDate: r.intakeDate || r.intake_date || undefined,
       batchNo: r.batchNo || r.batch_no || "",
       qtyReceived,
       qtyIssued,
@@ -334,11 +335,13 @@ export async function createProduct(body = {}) {
         )
 
         const movementId = `SM-INIT-${prodId}-${Date.now()}`
+        const initialEntry = Array.isArray(body.binCardEntries) ? body.binCardEntries[0] : undefined
+        const intakeDate = initialEntry?.intakeDate || initialEntry?.date || body.entryDate || todayStr
         await conn.query(
           `INSERT INTO stock_movements (
             id, product_id, warehouse_id, movement_type, quantity, unit_cost, unit_price, selling_price,
-            balance_after, batch_no, mfg_date, expiry_date, reference_type, reference_id, notes, party, performed_by, movement_date
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            balance_after, batch_no, mfg_date, expiry_date, reference_type, reference_id, notes, party, performed_by, movement_date, intake_date
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             movementId,
             prodId,
@@ -357,7 +360,8 @@ export async function createProduct(body = {}) {
             "Initial Stock Registration",
             body.supplierName || body.supplier_name || body.party || null,
             body.performedBy || body.createdBy || "Warehouse Officer",
-            normalized.mfg_date || todayStr,
+            intakeDate,
+            intakeDate,
           ]
         )
       }

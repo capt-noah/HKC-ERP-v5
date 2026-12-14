@@ -4,6 +4,17 @@ import type {
   PharmaSupplierReportResponse,
   TransactionCategory,
 } from "./dailyReportApi"
+import { dailyReportColumns, reportDate, reportQty, supplierReportColumns, type DailySalesDay } from "./dailySalesReport"
+
+const recordColors = {
+  dark: rgb(0.08, 0.09, 0.11),
+  muted: rgb(0.42, 0.45, 0.5),
+  border: rgb(0.86, 0.88, 0.91),
+  lightBg: rgb(0.96, 0.97, 0.98),
+  emerald: rgb(0.02, 0.47, 0.34),
+  rose: rgb(0.75, 0.14, 0.22),
+  white: rgb(1, 1, 1),
+}
 
 function cleanWinAnsi(text: unknown): string {
   if (text === null || text === undefined) return ""
@@ -103,7 +114,7 @@ export async function exportSingleTransactionPdf(tx: DailyReportTransaction): Pr
   const font = await pdfDoc.embedFont(StandardFonts.Helvetica)
   const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold)
 
-  const { dark, muted, lightBg, border, emerald, rose, white } = PDF_THEME
+  const { dark, muted, lightBg, border, emerald, rose, white } = recordColors
 
   // Header band
   page.drawRectangle({ x: 36, y: height - 96, width: width - 72, height: 60, color: dark })
@@ -259,713 +270,169 @@ export async function exportSingleTransactionPdf(tx: DailyReportTransaction): Pr
   downloadPdfBytes(pdfBytes, `Transaction_${safeId}.pdf`)
 }
 
-export interface ExportDailyReportPdfOptions {
-  title: string
-  periodLabel: string
-  warehouseLabel: string
-  transactions: DailyReportTransaction[]
-  fileName: string
+const ink = rgb(0.09, 0.09, 0.09)
+const soldInk = rgb(0.72, 0.05, 0.08)
+const paidInk = rgb(0.02, 0.46, 0.25)
+const peach = rgb(1, 0.93, 0.88)
+const supplierGreen = rgb(0.04, 0.65, 0.30)
+const totalPink = rgb(0.95, 0.88, 0.87)
+
+type SheetCell = {
+  text: string
+  align?: "left" | "right" | "center"
+  bold?: boolean
+  color?: ReturnType<typeof rgb>
 }
 
-const PDF_THEME = {
-  pageWidth: 841.89, // A4 Landscape
-  pageHeight: 595.28,
-  margin: 30,
-  dark: rgb(0.08, 0.09, 0.11),
-  muted: rgb(0.42, 0.45, 0.5),
-  border: rgb(0.86, 0.88, 0.91),
-  lightBg: rgb(0.96, 0.97, 0.98),
-  tableHeaderBg: rgb(0.92, 0.93, 0.95),
-  zebraBg: rgb(0.985, 0.988, 0.992),
-  emerald: rgb(0.02, 0.47, 0.34),
-  emeraldTint: rgb(0.92, 0.97, 0.95),
-  subtotalBg: rgb(0.94, 0.95, 0.97),
-  rose: rgb(0.75, 0.14, 0.22),
-  white: rgb(1, 1, 1),
-}
-
-interface PdfColumnDef {
-  key: string
-  label: string
-  width: number
-  align: "left" | "center" | "right"
-}
-
-interface KpiBoxDef {
-  label: string
-  val: string
-  sub: string
-  accent: ReturnType<typeof rgb>
-}
-
-function drawLandscapeHeaderBand(
-  page: PDFPage,
-  font: PDFFont,
-  fontBold: PDFFont,
-  subtitle: string,
-  metaRight: string
-): number {
-  const { pageWidth, pageHeight, margin, dark } = PDF_THEME
-  const y = pageHeight - margin
-
-  page.drawRectangle({ x: margin, y: y - 42, width: pageWidth - margin * 2, height: 42, color: dark })
-  page.drawText("HABTOM KEBEDE TRADING", {
-    x: margin + 14,
-    y: y - 18,
-    size: 11.5,
-    font: fontBold,
-    color: PDF_THEME.white,
+function prepareSheetRow(cells: SheetCell[], widths: number[], font: PDFFont, bold: PDFFont, size: number) {
+  const content = cells.map((cell, index) => {
+    const cellFont = cell.bold ? bold : font
+    const text = cleanWinAnsi(cell.text).trim()
+    const lines = text ? wrapText(text, cellFont, size, widths[index] - 10) : []
+    return { ...cell, cellFont, lines: lines.length > 8 ? [...lines.slice(0, 7), "..."] : lines }
   })
-  page.drawText(cleanWinAnsi(subtitle.toUpperCase()), {
-    x: margin + 14,
-    y: y - 33,
-    size: 8.5,
-    font,
-    color: rgb(0.78, 0.82, 0.86),
-  })
-
-  const safeMeta = cleanWinAnsi(metaRight)
-  const metaW = fontBold.widthOfTextAtSize(safeMeta, 8)
-  page.drawText(safeMeta, {
-    x: pageWidth - margin - 14 - metaW,
-    y: y - 20,
-    size: 8,
-    font: fontBold,
-    color: PDF_THEME.white,
-  })
-  const genText = cleanWinAnsi(`Generated: ${new Date().toLocaleString()}`)
-  const genW = font.widthOfTextAtSize(genText, 7.5)
-  page.drawText(genText, {
-    x: pageWidth - margin - 14 - genW,
-    y: y - 33,
-    size: 7.5,
-    font,
-    color: rgb(0.75, 0.78, 0.82),
-  })
-
-  return y - 54
-}
-
-function drawSummaryKpiBoxes(
-  page: PDFPage,
-  font: PDFFont,
-  fontBold: PDFFont,
-  y: number,
-  boxes: KpiBoxDef[]
-): number {
-  const { pageWidth, margin, lightBg, border, muted } = PDF_THEME
-  const boxGap = 10
-  const boxW = (pageWidth - margin * 2 - boxGap * (boxes.length - 1)) / boxes.length
-
-  boxes.forEach((b, idx) => {
-    const bx = margin + idx * (boxW + boxGap)
-    page.drawRectangle({
-      x: bx,
-      y: y - 46,
-      width: boxW,
-      height: 46,
-      color: lightBg,
-      borderColor: border,
-      borderWidth: 0.75,
-    })
-    page.drawText(cleanWinAnsi(b.label), { x: bx + 10, y: y - 13, size: 6.8, font: fontBold, color: muted })
-    page.drawText(truncateToFit(b.val, fontBold, 11, boxW - 20), {
-      x: bx + 10,
-      y: y - 27,
-      size: 11,
-      font: fontBold,
-      color: b.accent,
-    })
-    page.drawText(truncateToFit(b.sub, font, 7, boxW - 18), {
-      x: bx + 10,
-      y: y - 40,
-      size: 7,
-      font,
-      color: muted,
-    })
-  })
-  return y - 58
-}
-
-function drawStandardTableHeader(
-  page: PDFPage,
-  fontBold: PDFFont,
-  y: number,
-  cols: PdfColumnDef[],
-  height = 20,
-  fontSize = 7.2
-): number {
-  const { pageWidth, margin, tableHeaderBg, border, dark } = PDF_THEME
-  const tableWidth = pageWidth - margin * 2
-
-  page.drawRectangle({
-    x: margin,
-    y: y - height,
-    width: tableWidth,
+  const lineHeight = size + 2
+  const height = Math.max(1, ...content.map((cell) => cell.lines.length)) * lineHeight + 7
+  return {
     height,
-    color: tableHeaderBg,
-    borderColor: border,
-    borderWidth: 0.5,
-  })
-
-  let cx = margin
-  for (const col of cols) {
-    const lbl = cleanWinAnsi(col.label.toUpperCase())
-    const lw = fontBold.widthOfTextAtSize(lbl, fontSize)
-    const txX =
-      col.align === "center"
-        ? cx + (col.width - lw) / 2
-        : col.align === "right"
-        ? cx + col.width - lw - 5
-        : cx + 5
-    page.drawText(lbl, { x: txX, y: y - height + 7, size: fontSize, font: fontBold, color: dark })
-    cx += col.width
+    draw(page: PDFPage, left: number, top: number, background?: ReturnType<typeof rgb>) {
+      let x = left
+      content.forEach((cell, index) => {
+        const width = widths[index]
+        page.drawRectangle({ x, y: top - height, width, height, color: background, borderWidth: 0.55, borderColor: ink })
+        cell.lines.forEach((line, lineIndex) => {
+          if (!line) return
+          const textWidth = cell.cellFont.widthOfTextAtSize(line, size)
+          const textX = cell.align === "right" ? x + width - textWidth - 5
+            : cell.align === "center" ? x + (width - textWidth) / 2 : x + 5
+          page.drawText(line, { x: textX, y: top - size - 3 - lineIndex * lineHeight, size, font: cell.cellFont, color: cell.color ?? ink })
+        })
+        x += width
+      })
+    },
   }
-  return y - height
 }
 
-function drawStandardFooters(pages: PDFPage[], font: PDFFont, footerLeft: string): void {
-  const { pageWidth, margin, muted, border } = PDF_THEME
-  pages.forEach((p, idx) => {
-    p.drawLine({
-      start: { x: margin, y: 28 },
-      end: { x: pageWidth - margin, y: 28 },
-      thickness: 0.4,
-      color: border,
-    })
-    const safeLeft = cleanWinAnsi(footerLeft)
-    const footerRight = `Page ${idx + 1} of ${pages.length}`
-    const rw = font.widthOfTextAtSize(footerRight, 7.5)
-    p.drawText(safeLeft, { x: margin, y: 15, size: 7.5, font, color: muted })
-    p.drawText(footerRight, { x: pageWidth - margin - rw, y: 15, size: 7.5, font, color: muted })
-  })
+export async function exportDailyReportPdf(days: DailySalesDay[], fileName: string): Promise<void> {
+  const pdfDoc = await PDFDocument.create()
+  const font = await pdfDoc.embedFont(StandardFonts.TimesRoman)
+  const bold = await pdfDoc.embedFont(StandardFonts.TimesRomanBold)
+  const width = 595.28
+  const height = 841.89
+  const left = 35
+  const columns = [34, 230, 85, 69, 107]
+  const header = prepareSheetRow(dailyReportColumns.map((text) => ({ text, align: "center", bold: true })), columns, font, bold, 12)
+
+  for (const day of days) {
+    let page = pdfDoc.addPage([width, height])
+    let top = height - 40
+    for (const section of day.sections) {
+      const title = prepareSheetRow([
+        { text: `Total Summary of Stock - ${section.warehouse} - ${reportDate(day.date)}`, align: "center", bold: true },
+      ], [525], font, bold, 15)
+      const unit = cleanWinAnsi(`Unit in ${section.unit}`)
+      const headingHeight = title.height + 22 + header.height
+      const drawHeading = () => {
+        title.draw(page, left, top)
+        page.drawText(unit, { x: left + 525 - font.widthOfTextAtSize(unit, 10), y: top - title.height - 15, font, size: 10, color: ink })
+        header.draw(page, left, top - title.height - 22)
+        top -= headingHeight
+      }
+
+      const lines = section.rows.map((row, index) => prepareSheetRow([
+          { text: String(index + 1), align: "right" },
+          { text: row.item },
+          { text: reportQty(row.opening), align: "right" },
+          { text: reportQty(row.sold), align: "right", bold: true, color: soldInk },
+          { text: row.balance === 0 ? "-" : reportQty(row.balance), align: "right", bold: true },
+      ], columns, font, bold, 11))
+      if (top - headingHeight - (lines[0]?.height ?? 0) < 35) {
+        page = pdfDoc.addPage([width, height])
+        top = height - 40
+      }
+      drawHeading()
+      for (const line of lines) {
+        if (top - line.height < 35) {
+          page = pdfDoc.addPage([width, height])
+          top = height - 40
+          drawHeading()
+        }
+        line.draw(page, left, top)
+        top -= line.height
+      }
+      top -= 20
+    }
+  }
+
+  downloadPdfBytes(await pdfDoc.save(), fileName)
 }
 
-export async function exportDailyReportPdf({
-  title,
-  periodLabel,
-  warehouseLabel,
-  transactions,
-  fileName,
-}: ExportDailyReportPdfOptions): Promise<void> {
+export async function exportPharmaSupplierReportPdf(report: PharmaSupplierReportResponse, fileName: string): Promise<void> {
   const pdfDoc = await PDFDocument.create()
   const font = await pdfDoc.embedFont(StandardFonts.Helvetica)
-  const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold)
-
-  const { pageWidth, pageHeight, margin, dark, muted, border, zebraBg, emerald, rose } = PDF_THEME
-
-  // Summary calculations
-  let totalAddedQty = 0
-  let totalAddedVal = 0
-  let totalAddedCount = 0
-  let totalSoldQty = 0
-  let totalSoldVal = 0
-  let totalSoldCount = 0
-  let otherCount = 0
-
-  for (const tx of transactions) {
-    if (tx.category === "ADDED") {
-      totalAddedQty += Number(tx.quantity || 0)
-      totalAddedVal += Number(tx.totalValue || 0)
-      totalAddedCount += 1
-    } else if (tx.category === "SOLD") {
-      totalSoldQty += Number(tx.quantity || 0)
-      totalSoldVal += Number(tx.totalValue || 0)
-      totalSoldCount += 1
-    } else {
-      otherCount += 1
-    }
+  const bold = await pdfDoc.embedFont(StandardFonts.HelveticaBold)
+  const width = 841.89
+  const height = 595.28
+  const left = 26
+  const columns = [66, 100, 56, 46, 46, 64, 70, 70, 105, 67, 99]
+  const tableWidth = columns.reduce((sum, col) => sum + col, 0)
+  const header = prepareSheetRow(supplierReportColumns.map((text) => ({ text, bold: true })), columns, font, bold, 8)
+  const addPage = () => {
+    const page = pdfDoc.addPage([width, height])
+    page.drawText("Supplier Report", { x: left, y: height - 36, font: bold, size: 16, color: ink })
+    header.draw(page, left, height - 47, peach)
+    return { page, top: height - 47 - header.height }
   }
 
-  const cols: PdfColumnDef[] = [
-    { key: "date", label: "Date", width: 62, align: "left" },
-    { key: "type", label: "Type", width: 78, align: "left" },
-    { key: "item", label: "Item & Batch", width: 175, align: "left" },
-    { key: "wh", label: "Warehouse", width: 82, align: "left" },
-    { key: "qty", label: "Qty", width: 68, align: "right" },
-    { key: "party", label: "Supplier / Customer", width: 145, align: "left" },
-    { key: "ref", label: "Ref / FS#", width: 78, align: "left" },
-    { key: "val", label: "Value (ETB)", width: 93.89, align: "right" },
-  ]
-
-  const drawHeader = (page: PDFPage, isFirstPage: boolean): number => {
-    let y = drawLandscapeHeaderBand(
-      page,
-      font,
-      fontBold,
-      title,
-      `Period: ${periodLabel}  |  Warehouse: ${warehouseLabel}`
-    )
-
-    if (isFirstPage) {
-      y = drawSummaryKpiBoxes(page, font, fontBold, y, [
-        {
-          label: "ITEMS ADDED (STOCK IN)",
-          val: `+${formatNum(totalAddedQty)} units`,
-          sub: `${totalAddedCount} receipts | ETB ${formatMoney(totalAddedVal)}`,
-          accent: emerald,
-        },
-        {
-          label: "ITEMS SOLD (DISPATCHED)",
-          val: `-${formatNum(totalSoldQty)} units`,
-          sub: `${totalSoldCount} issues | ETB ${formatMoney(totalSoldVal)}`,
-          accent: rose,
-        },
-        {
-          label: "TRANSFERS & OTHER",
-          val: `${otherCount} records`,
-          sub: "Store transfers, QA & rejects",
-          accent: dark,
-        },
-        {
-          label: "TOTAL TRANSACTIONS",
-          val: `${transactions.length}`,
-          sub: periodLabel,
-          accent: dark,
-        },
-      ])
-    }
-
-    return drawStandardTableHeader(page, fontBold, y, cols, 20, 7.2) - 2
+  function totalsRow(label: string, cartons: number, total: number, paid: number) {
+    return prepareSheetRow([
+      { text: label, bold: true, align: "right" },
+      { text: reportQty(cartons), align: "right", bold: true },
+      { text: "" },
+      { text: formatMoney(total), align: "right", bold: true, color: soldInk },
+      { text: formatMoney(paid), align: "right", bold: true, color: paidInk },
+      { text: "" },
+    ], [268, 46, 64, 70, 70, 271], font, bold, 8)
   }
 
-  let page = pdfDoc.addPage([pageWidth, pageHeight])
-  const pages: PDFPage[] = [page]
-  let y = drawHeader(page, true)
-  const rowHeight = 20
+  let position = addPage()
+  for (const group of report.groups) {
+    const banner = prepareSheetRow([{ text: group.supplierName.toUpperCase(), bold: true }], [tableWidth], font, bold, 8)
+    const subtotal = totalsRow("Subtotal", group.totalCartons, group.totalAmount, group.totalPaid)
+    const lines = group.rows.map((row) => prepareSheetRow([
+      { text: reportDate(row.date) },
+      { text: row.itemName, bold: true },
+      { text: formatMoney(row.qty), align: "right" },
+      { text: row.uom },
+      { text: row.cartons > 0 ? `${reportQty(row.cartons)} Cart` : "-", align: "right" },
+      { text: formatMoney(row.unitPrice), align: "right" },
+      { text: formatMoney(row.total), align: "right", bold: true },
+      { text: row.payAmount > 0 ? formatMoney(row.payAmount) : "-", align: "right" },
+      { text: row.customer },
+      { text: row.fsNumber },
+      { text: row.remark },
+    ], columns, font, bold, 8))
 
-  if (transactions.length === 0) {
-    page.drawText("No transactions matched the selected report period or filters.", {
-      x: margin + 12,
-      y: y - 20,
-      size: 9.5,
-      font: fontBold,
-      color: muted,
+    if (position.top - banner.height - (lines[0]?.height ?? 0) - (lines.length <= 1 ? subtotal.height : 0) < 26) position = addPage()
+    banner.draw(position.page, left, position.top, supplierGreen)
+    position.top -= banner.height
+    lines.forEach((line, index) => {
+      const requiredHeight = line.height + (index === lines.length - 1 ? subtotal.height : 0)
+      if (position.top - requiredHeight < 26) {
+        position = addPage()
+        banner.draw(position.page, left, position.top, supplierGreen)
+        position.top -= banner.height
+      }
+      line.draw(position.page, left, position.top)
+      position.top -= line.height
     })
-  } else {
-    transactions.forEach((tx, idx) => {
-      if (y - rowHeight < 42) {
-        page = pdfDoc.addPage([pageWidth, pageHeight])
-        pages.push(page)
-        y = drawHeader(page, false)
-      }
-
-      if (idx % 2 === 1) {
-        page.drawRectangle({
-          x: margin,
-          y: y - rowHeight,
-          width: pageWidth - margin * 2,
-          height: rowHeight,
-          color: zebraBg,
-        })
-      }
-      page.drawLine({
-        start: { x: margin, y: y - rowHeight },
-        end: { x: pageWidth - margin, y: y - rowHeight },
-        thickness: 0.4,
-        color: border,
-      })
-
-      const rowColor =
-        tx.category === "ADDED" || tx.category === "TRANSFER_IN"
-          ? emerald
-          : tx.category === "SOLD" || tx.category === "TRANSFER_OUT"
-          ? rose
-          : dark
-
-      const cells: Record<string, string> = {
-        date: tx.date,
-        type: getCategoryLabel(tx.category),
-        item: `${tx.productName}${tx.batchNo ? ` (${tx.batchNo})` : ""}`,
-        wh: tx.warehouseCode,
-        qty: `${tx.signedQuantity >= 0 ? "+" : ""}${formatNum(tx.signedQuantity)} ${tx.unit}`,
-        party: tx.party || tx.supplierName || "-",
-        ref: tx.fsNo ? `FS-${tx.fsNo}` : tx.referenceNo || tx.voucherNo || "-",
-        val: formatMoney(tx.totalValue),
-      }
-
-      let cx = margin
-      for (const col of cols) {
-        const f = col.key === "qty" || col.key === "type" || col.key === "val" ? fontBold : font
-        const val = truncateToFit(cells[col.key] || "-", f, 7.6, col.width - 10)
-        const tw = f.widthOfTextAtSize(val, 7.6)
-        const textX = col.align === "right" ? cx + col.width - tw - 5 : cx + 5
-        const textColor = col.key === "qty" || col.key === "type" ? rowColor : dark
-        page.drawText(val, { x: textX, y: y - 13, size: 7.6, font: f, color: textColor })
-        cx += col.width
-      }
-      y -= rowHeight
-    })
+    subtotal.draw(position.page, left, position.top)
+    position.top -= subtotal.height
   }
 
-  drawStandardFooters(pages, font, "HKC Trading ERP - Official Inventory & Sales Activity Report (PDF)")
-
-  const pdfBytes = await pdfDoc.save()
-  downloadPdfBytes(pdfBytes, fileName)
-}
-
-function formatSlashDate(isoDate: string): string {
-  if (!isoDate || !/^\d{4}-\d{2}-\d{2}/.test(isoDate)) return cleanWinAnsi(isoDate) || "-"
-  const [yyyy, mm, dd] = isoDate.slice(0, 10).split("-")
-  return `${Number(dd)}/${Number(mm)}/${yyyy}`
-}
-
-export interface ExportPharmaSupplierPdfOptions {
-  report: PharmaSupplierReportResponse
-  warehouseLabel: string
-  periodLabel: string
-  supplierLabel: string
-  fileName?: string
-}
-
-/**
- * Generates standardized executive PDF preserving the IMG_4511 pharma supplier categorization format:
- * - Same Supplier grouping, 11 columns (Date of sales, Item name, QTY, UOM, Cart, Unit Price, Total, Pay amnt, Customer, FS Number, Remark), subtotals & grand total
- * - Styled with HKC Trading ERP's unified zinc/slate/emerald visual theme
- */
-export async function exportPharmaSupplierReportPdf({
-  report,
-  warehouseLabel,
-  periodLabel,
-  supplierLabel,
-  fileName = `Pharma_Supplier_Report_${new Date().toISOString().slice(0, 10)}.pdf`,
-}: ExportPharmaSupplierPdfOptions): Promise<void> {
-  const pdfDoc = await PDFDocument.create()
-  const font = await pdfDoc.embedFont(StandardFonts.Helvetica)
-  const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold)
-
-  const {
-    pageWidth,
-    pageHeight,
-    margin,
-    dark,
-    muted,
-    border,
-    zebraBg,
-    emerald,
-    emeraldTint,
-    subtotalBg,
-    white,
-  } = PDF_THEME
-  const tableWidth = pageWidth - margin * 2 // 781.89
-
-  const cols: PdfColumnDef[] = [
-    { key: "date", label: "Date of sales", width: 58, align: "center" },
-    { key: "item", label: "Item name", width: 118, align: "left" },
-    { key: "qty", label: "QTY", width: 52, align: "right" },
-    { key: "uom", label: "UOM", width: 44, align: "left" },
-    { key: "cart", label: "Cart", width: 50, align: "right" },
-    { key: "price", label: "Unit Price", width: 52, align: "right" },
-    { key: "total", label: "Total", width: 68, align: "right" },
-    { key: "paid", label: "Pay amnt", width: 66, align: "right" },
-    { key: "customer", label: "Customer", width: 140, align: "left" },
-    { key: "fs", label: "FS Number", width: 58, align: "center" },
-    { key: "remark", label: "Remark", width: 75.89, align: "left" },
-  ]
-
-  const drawPageTop = (page: PDFPage, isFirstPage: boolean): number => {
-    let y = drawLandscapeHeaderBand(
-      page,
-      font,
-      fontBold,
-      "PHARMA WAREHOUSE SUPPLIER CATEGORIZATION REPORT",
-      `Warehouse: ${warehouseLabel}  |  Supplier: ${supplierLabel}  |  Period: ${periodLabel}`
-    )
-
-    if (isFirstPage) {
-      y = drawSummaryKpiBoxes(page, font, fontBold, y, [
-        {
-          label: "SUPPLIER CATEGORIES",
-          val: `${report.groups.length} ${report.groups.length === 1 ? "supplier" : "suppliers"}`,
-          sub: cleanWinAnsi(`Filter: ${supplierLabel}`),
-          accent: dark,
-        },
-        {
-          label: "LINE ITEMS & CARTONS",
-          val: `${formatNum(report.grandTotals.totalRows)} items`,
-          sub: `${formatNum(report.grandTotals.totalCartons)} cart  |  ${formatNum(report.grandTotals.totalQty)} qty`,
-          accent: dark,
-        },
-        {
-          label: "TOTAL SALES VALUE",
-          val: `ETB ${formatMoney(report.grandTotals.totalAmount)}`,
-          sub: cleanWinAnsi(warehouseLabel),
-          accent: dark,
-        },
-        {
-          label: "TOTAL PAID AMOUNT",
-          val: `ETB ${formatMoney(report.grandTotals.totalPaid)}`,
-          sub: cleanWinAnsi(periodLabel),
-          accent: report.grandTotals.totalPaid > 0 ? emerald : muted,
-        },
-      ])
-    }
-
-    return drawStandardTableHeader(page, fontBold, y, cols, 20, 6.8)
-  }
-
-  let page = pdfDoc.addPage([pageWidth, pageHeight])
-  const pages: PDFPage[] = [page]
-  let y = drawPageTop(page, true)
-
-  const rowH = 18
-  const groupBannerH = 20
-  const subtotalH = 19
-  const grandH = 22
-
-  const ensureSpace = (neededHeight: number) => {
-    if (y - neededHeight < 42) {
-      page = pdfDoc.addPage([pageWidth, pageHeight])
-      pages.push(page)
-      y = drawPageTop(page, false)
-    }
-  }
-
-  if (!report.groups || report.groups.length === 0) {
-    ensureSpace(28)
-    page.drawRectangle({
-      x: margin,
-      y: y - 26,
-      width: tableWidth,
-      height: 26,
-      color: zebraBg,
-      borderColor: border,
-      borderWidth: 0.5,
-    })
-    page.drawText("No pharma warehouse sales records matched the selected supplier or period filters.", {
-      x: margin + 12,
-      y: y - 16,
-      size: 8.5,
-      font: fontBold,
-      color: muted,
-    })
-    y -= 26
-  } else {
-    for (const group of report.groups) {
-      // Keep group banner + at least the first data row together cleanly
-      ensureSpace(groupBannerH + rowH)
-
-      // 1. Standardized Supplier Category Banner (soft emerald tint + 3pt emerald accent bar)
-      page.drawRectangle({
-        x: margin,
-        y: y - groupBannerH,
-        width: tableWidth,
-        height: groupBannerH,
-        color: emeraldTint,
-        borderColor: border,
-        borderWidth: 0.5,
-      })
-      page.drawRectangle({
-        x: margin,
-        y: y - groupBannerH,
-        width: 3,
-        height: groupBannerH,
-        color: emerald,
-      })
-
-      const groupMeta = cleanWinAnsi(
-        `${group.rows.length} ${group.rows.length === 1 ? "item" : "items"}  |  ${formatNum(group.totalCartons)} cart  |  Subtotal: ETB ${formatMoney(group.totalAmount)}`
-      )
-      const groupMetaW = fontBold.widthOfTextAtSize(groupMeta, 7.2)
-      const maxTitleW = Math.max(120, tableWidth - groupMetaW - 28)
-
-      page.drawText(truncateToFit(group.supplierName.toUpperCase(), fontBold, 8.2, maxTitleW), {
-        x: margin + 10,
-        y: y - 13.5,
-        size: 8.2,
-        font: fontBold,
-        color: emerald,
-      })
-      page.drawText(groupMeta, {
-        x: pageWidth - margin - 8 - groupMetaW,
-        y: y - 13,
-        size: 7.2,
-        font: fontBold,
-        color: emerald,
-      })
-      y -= groupBannerH
-
-      // 2. Clean Zebra-Striped Supplier Line Rows
-      group.rows.forEach((row, idx) => {
-        ensureSpace(rowH)
-
-        if (idx % 2 === 1) {
-          page.drawRectangle({
-            x: margin,
-            y: y - rowH,
-            width: tableWidth,
-            height: rowH,
-            color: zebraBg,
-          })
-        }
-        page.drawLine({
-          start: { x: margin, y: y - rowH },
-          end: { x: pageWidth - margin, y: y - rowH },
-          thickness: 0.4,
-          color: border,
-        })
-
-        const vals: Record<string, { text: string; bold?: boolean; color?: ReturnType<typeof rgb> }> = {
-          date: { text: formatSlashDate(row.date), color: muted },
-          item: { text: row.itemName, bold: true },
-          qty: { text: formatNum(row.qty), bold: true },
-          uom: { text: row.uom, color: muted },
-          cart: { text: row.cartons > 0 ? formatNum(row.cartons) : "-" },
-          price: { text: formatMoney(row.unitPrice) },
-          total: { text: formatMoney(row.total), bold: true },
-          paid: { text: row.payAmount > 0 ? formatMoney(row.payAmount) : "", bold: true, color: emerald },
-          customer: { text: row.customer },
-          fs: { text: row.fsNumber || "", color: muted },
-          remark: { text: row.remark || "", color: muted },
-        }
-
-        let cx = margin
-        for (const col of cols) {
-          if (col.key === "cart") {
-            if (row.cartons > 0) {
-              const numStr = formatNum(row.cartons)
-              const suffix = " cart"
-              const numW = fontBold.widthOfTextAtSize(numStr, 7.4)
-              const sufW = font.widthOfTextAtSize(suffix, 6.8)
-              const rightEdge = cx + col.width - 5
-              page.drawText(numStr, {
-                x: rightEdge - sufW - numW,
-                y: y - 12,
-                size: 7.4,
-                font: fontBold,
-                color: dark,
-              })
-              page.drawText(suffix, {
-                x: rightEdge - sufW,
-                y: y - 12,
-                size: 6.8,
-                font,
-                color: muted,
-              })
-            } else {
-              const dashW = font.widthOfTextAtSize("-", 7.4)
-              page.drawText("-", {
-                x: cx + col.width - dashW - 5,
-                y: y - 12,
-                size: 7.4,
-                font,
-                color: muted,
-              })
-            }
-          } else {
-            const cell = vals[col.key] || { text: "" }
-            const f = cell.bold ? fontBold : font
-            const txt = cell.text ? truncateToFit(cell.text, f, 7.4, col.width - 8) : ""
-            if (txt) {
-              const tw = f.widthOfTextAtSize(txt, 7.4)
-              const textX =
-                col.align === "right"
-                  ? cx + col.width - tw - 5
-                  : col.align === "center"
-                  ? cx + (col.width - tw) / 2
-                  : cx + 4
-              page.drawText(txt, {
-                x: textX,
-                y: y - 12,
-                size: 7.4,
-                font: f,
-                color: cell.color || dark,
-              })
-            }
-          }
-          cx += col.width
-        }
-        y -= rowH
-      })
-
-      // 3. Supplier Subtotal Bar
-      ensureSpace(subtotalH)
-      page.drawRectangle({
-        x: margin,
-        y: y - subtotalH,
-        width: tableWidth,
-        height: subtotalH,
-        color: subtotalBg,
-        borderColor: border,
-        borderWidth: 0.5,
-      })
-
-      let scx = margin
-      for (const col of cols) {
-        if (col.key === "item") {
-          const lbl = truncateToFit(`SUBTOTAL (${group.supplierName.toUpperCase()})`, fontBold, 7.1, col.width - 6)
-          page.drawText(lbl, { x: scx + 4, y: y - 12.5, size: 7.1, font: fontBold, color: muted })
-        } else if (col.key === "qty") {
-          const qs = formatNum(group.totalQty)
-          const qw = fontBold.widthOfTextAtSize(qs, 7.4)
-          page.drawText(qs, { x: scx + col.width - qw - 5, y: y - 12.5, size: 7.4, font: fontBold, color: dark })
-        } else if (col.key === "cart") {
-          const cs = `${formatNum(group.totalCartons)} cart`
-          const cw = fontBold.widthOfTextAtSize(cs, 7.2)
-          page.drawText(cs, { x: scx + col.width - cw - 5, y: y - 12.5, size: 7.2, font: fontBold, color: dark })
-        } else if (col.key === "total") {
-          const ts = formatMoney(group.totalAmount)
-          const tw = fontBold.widthOfTextAtSize(ts, 7.5)
-          page.drawText(ts, { x: scx + col.width - tw - 5, y: y - 12.5, size: 7.5, font: fontBold, color: dark })
-        } else if (col.key === "paid") {
-          const ps = group.totalPaid > 0 ? formatMoney(group.totalPaid) : "-"
-          const pw = fontBold.widthOfTextAtSize(ps, 7.5)
-          page.drawText(ps, {
-            x: scx + col.width - pw - 5,
-            y: y - 12.5,
-            size: 7.5,
-            font: fontBold,
-            color: group.totalPaid > 0 ? emerald : muted,
-          })
-        }
-        scx += col.width
-      }
-      y -= subtotalH + 4
-    }
-
-    // 4. Executive Dark Grand Total Footer Bar
-    ensureSpace(grandH + 4)
-    page.drawRectangle({
-      x: margin,
-      y: y - grandH,
-      width: tableWidth,
-      height: grandH,
-      color: dark,
-    })
-
-    let gcx = margin
-    for (const col of cols) {
-      if (col.key === "item") {
-        page.drawText("GRAND TOTAL", { x: gcx + 4, y: y - 14, size: 7.8, font: fontBold, color: white })
-      } else if (col.key === "qty") {
-        const gq = formatNum(report.grandTotals.totalQty)
-        const qw = fontBold.widthOfTextAtSize(gq, 7.6)
-        page.drawText(gq, { x: gcx + col.width - qw - 5, y: y - 14, size: 7.6, font: fontBold, color: white })
-      } else if (col.key === "cart") {
-        const gc = `${formatNum(report.grandTotals.totalCartons)} cart`
-        const cw = fontBold.widthOfTextAtSize(gc, 7.4)
-        page.drawText(gc, { x: gcx + col.width - cw - 5, y: y - 14, size: 7.4, font: fontBold, color: white })
-      } else if (col.key === "total") {
-        const gt = formatMoney(report.grandTotals.totalAmount)
-        const tw = fontBold.widthOfTextAtSize(gt, 7.8)
-        page.drawText(gt, { x: gcx + col.width - tw - 5, y: y - 14, size: 7.8, font: fontBold, color: white })
-      } else if (col.key === "paid") {
-        const gp = report.grandTotals.totalPaid > 0 ? formatMoney(report.grandTotals.totalPaid) : "-"
-        const pw = fontBold.widthOfTextAtSize(gp, 7.8)
-        page.drawText(gp, {
-          x: gcx + col.width - pw - 5,
-          y: y - 14,
-          size: 7.8,
-          font: fontBold,
-          color: report.grandTotals.totalPaid > 0 ? rgb(0.45, 0.92, 0.72) : rgb(0.75, 0.78, 0.82),
-        })
-      }
-      gcx += col.width
-    }
-  }
-
-  drawStandardFooters(pages, font, "HKC Trading ERP - Pharma Warehouse Supplier Categorization Report (PDF)")
-
-  const pdfBytes = await pdfDoc.save()
-  downloadPdfBytes(pdfBytes, fileName)
+  const grand = report.grandTotals
+  const total = totalsRow("Grand Total", grand.totalCartons, grand.totalAmount, grand.totalPaid)
+  if (position.top - total.height < 26) position = addPage()
+  total.draw(position.page, left, position.top, totalPink)
+  downloadPdfBytes(await pdfDoc.save(), fileName)
 }

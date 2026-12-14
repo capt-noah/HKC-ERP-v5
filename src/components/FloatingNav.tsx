@@ -24,8 +24,8 @@ import { cn } from "@/lib/utils"
 import { useAuthStore, normalizeRole } from "@/lib/authStore"
 import { useErpStore } from "@/lib/erpStore"
 import { useDeletionStore } from "@/lib/deletionStore"
-import { fetchTransactionNotifications, type DailyReportTransaction } from "@/lib/dailyReportApi"
-import { getCategoryLabel } from "@/lib/pdfReportExport"
+import { fetchDailyReportNotification } from "@/lib/dailyReportApi"
+import { reportDate } from "@/lib/dailySalesReport"
 import { isExportWarehouse } from "@/lib/warehouses"
 import type { Role } from "@/lib/authStore"
 
@@ -109,7 +109,7 @@ export function FloatingNav({
       return []
     }
   })
-  const [txNotifications, setTxNotifications] = useState<DailyReportTransaction[]>([])
+  const [dailyReportDate, setDailyReportDate] = useState<string | null>(null)
 
   const { requests: deletionRequests, fetchRequests: fetchDeletionRequests } = useDeletionStore()
 
@@ -127,20 +127,21 @@ export function FloatingNav({
 
   useEffect(() => {
     if (!isSuperAdmin) {
-      setTxNotifications([])
+      setDailyReportDate(null)
       return
     }
     let cancelled = false
     const loadAlerts = () => {
+      if (!useAuthStore.getState().token) return
       fetchDeletionRequests()
       void erp.loadSalesData(true).catch(() => {})
-      fetchTransactionNotifications(20).then((rows) => {
-        if (!cancelled) setTxNotifications(rows)
+      fetchDailyReportNotification().then((date) => {
+        if (!cancelled) setDailyReportDate(date)
       }).catch(() => {})
     }
     loadAlerts()
 
-    // Poll every 20s & refresh on focus so Super Admin immediately sees new transactions
+    // Poll and refresh on focus so the evening report appears in an open Admin session.
     const interval = window.setInterval(loadAlerts, 20000)
     const onFocus = () => loadAlerts()
     window.addEventListener("focus", onFocus)
@@ -151,7 +152,7 @@ export function FloatingNav({
     }
   }, [isSuperAdmin, fetchDeletionRequests, location.pathname])
 
-  // Dynamic notifications for Super Admin (pending approvals, deletions, and inventory/sales transactions)
+  // Super Admin notifications for pending approvals, deletions, and the daily sales report.
   const notifications = useMemo(() => {
     if (!isSuperAdmin) return []
     const soList = salesOrders
@@ -189,29 +190,21 @@ export function FloatingNav({
         actionLabel: "Review Request",
       }))
 
-    const txList = (txNotifications || [])
-      .filter((tx) => !dismissedNotificationIds.includes(`TX-${tx.id}`))
-      .map((tx) => {
-        const notifId = `TX-${tx.id}`
-        const isSold = tx.category === "SOLD"
-        const isQuarantine = tx.category === "QUARANTINE"
-        const sign = tx.signedQuantity >= 0 ? "+" : ""
-        return {
-          id: notifId,
-          title: `${getCategoryLabel(tx.category)}: ${tx.productName}`,
-          desc: `${sign}${Number(tx.signedQuantity || 0).toLocaleString()} ${tx.unit} • ${tx.warehouseCode}${tx.party ? ` • ${tx.party}` : ""}${tx.fsNo ? ` • FS-${tx.fsNo}` : ""}`,
-          time: `${tx.date} ${new Date(tx.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`,
-          type: isSold ? "info" : isQuarantine ? "deletion" : "success",
-          icon: isSold ? TrendingUp : isQuarantine ? ShieldAlert : Package,
-          unread: !readNotificationIds.includes(notifId),
-          orderId: tx.id,
-          targetUrl: `/admin?tab=daily-report&tx=${encodeURIComponent(tx.id)}`,
-          actionLabel: "Open in Daily Report",
-        }
-      })
+    const reportId = `DAILY-REPORT-${dailyReportDate}`
+    const reportAlert = dailyReportDate && !dismissedNotificationIds.includes(reportId) ? [{
+      id: reportId,
+      title: "Daily Report ready",
+      desc: `Sales summary for ${reportDate(dailyReportDate)}.`,
+      time: reportDate(dailyReportDate),
+      type: "info",
+      icon: TrendingUp,
+      unread: !readNotificationIds.includes(reportId),
+      targetUrl: `/admin?tab=daily-report&reportDate=${encodeURIComponent(dailyReportDate)}`,
+      actionLabel: "Open Daily Report",
+    }] : []
 
-    return [...delList, ...soList, ...txList]
-  }, [isSuperAdmin, salesOrders, deletionRequests, txNotifications, dismissedNotificationIds, readNotificationIds])
+    return [...delList, ...soList, ...reportAlert]
+  }, [isSuperAdmin, salesOrders, deletionRequests, dailyReportDate, dismissedNotificationIds, readNotificationIds])
 
   // Export hub access: true if superadmin, or if no specific warehouse restriction is set, or if any assigned warehouse is an export warehouse
   const hasWH1Access = isSuperAdmin || userWarehouseIds.length === 0 || userWarehouseIds.some(id => isExportWarehouse(id))
@@ -226,11 +219,11 @@ export function FloatingNav({
   const unreadCount = notifications.filter((n) => n.unread).length
 
   const handleMarkAllRead = () => {
-    setReadNotificationIds(notifications.map((n) => n.id))
+    setReadNotificationIds((previous) => [...new Set([...previous, ...notifications.map((n) => n.id)])])
   }
 
   const handleClearAll = () => {
-    setDismissedNotificationIds(notifications.map((n) => n.id))
+    setDismissedNotificationIds((previous) => [...new Set([...previous, ...notifications.map((n) => n.id)])])
   }
 
   const handleToggleRead = (id: string) => {
@@ -469,7 +462,7 @@ export function FloatingNav({
                                     return (
                                       <div
                                         key={n.id}
-                                        onClick={() => handleNotificationClick(n.id, (n as any).targetUrl || n.orderId)}
+                                        onClick={() => handleNotificationClick(n.id, n.targetUrl)}
                                         className={cn(
                                           "flex items-start gap-3 p-3 rounded-2xl border transition-all text-left relative group cursor-pointer",
                                           n.unread

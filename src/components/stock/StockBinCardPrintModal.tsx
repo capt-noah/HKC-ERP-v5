@@ -19,6 +19,8 @@ export default function StockBinCardPrintModal({
   const entries = useMemo(() => {
     const raw = [...(product?.binCardEntries || [])]
     raw.sort((a, b) => {
+      const date = (a.intakeDate || a.date || "").localeCompare(b.intakeDate || b.date || "")
+      if (date) return date
       const timeA = new Date(a.createdAt || (a.date && a.date !== "—" ? a.date : 0)).getTime()
       const timeB = new Date(b.createdAt || (b.date && b.date !== "—" ? b.date : 0)).getTime()
       if (timeA !== timeB) return timeA - timeB
@@ -49,7 +51,7 @@ export default function StockBinCardPrintModal({
       unit: product.unit,
       shelfNo: product.shelfNo || "-",
       entries: entries.map((e) => ({
-        date: e.date,
+        date: e.intakeDate || e.date,
         batchNo: e.batchNo,
         qtyReceived: e.qtyReceived,
         qtyIssued: e.qtyIssued,
@@ -87,7 +89,7 @@ export default function StockBinCardPrintModal({
         "Remark / Reference"
       ],
       rows: entries.map((e) => [
-        e.date,
+        e.intakeDate || e.date,
         e.batchNo,
         e.qtyReceived > 0 ? e.qtyReceived : "-",
         e.qtyIssued > 0 ? e.qtyIssued : "-",
@@ -217,7 +219,7 @@ export default function StockBinCardPrintModal({
 
                       return (
                         <tr key={e.id} className={rowBg}>
-                          <td className="p-2 font-mono text-[10px] font-bold border-r border-zinc-200">{e.date}</td>
+                          <td className="p-2 font-mono text-[10px] font-bold border-r border-zinc-200">{e.intakeDate || e.date}</td>
                           <td className="p-2 font-mono text-zinc-900 font-bold border-r border-zinc-200">{e.batchNo}</td>
                           <td className="p-2 text-right font-mono text-emerald-700 font-bold border-r border-zinc-200">
                             {e.qtyReceived > 0 ? `+${e.qtyReceived.toLocaleString()}` : "-"}

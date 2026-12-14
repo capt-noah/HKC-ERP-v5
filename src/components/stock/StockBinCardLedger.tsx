@@ -14,8 +14,8 @@ export default function StockBinCardLedger({
   const entries = useMemo(() => {
     const raw = [...(product.binCardEntries || [])]
     raw.sort((a, b) => {
-      const dateA = a.date && a.date !== "—" ? a.date : ""
-      const dateB = b.date && b.date !== "—" ? b.date : ""
+      const dateA = a.intakeDate || a.date || ""
+      const dateB = b.intakeDate || b.date || ""
       const dateCmp = dateA.localeCompare(dateB)
       if (dateCmp !== 0) return dateCmp
 
@@ -110,7 +110,7 @@ export default function StockBinCardLedger({
 
                 return (
                   <tr key={rec.id} className={`${rowBg} transition-colors`}>
-                    <td className="py-2.5 px-4 font-mono text-[11px] text-zinc-800 font-bold border-r border-zinc-100">{rec.date}</td>
+                    <td className="py-2.5 px-4 font-mono text-[11px] text-zinc-800 font-bold border-r border-zinc-100">{rec.intakeDate || rec.date}</td>
                     <td className="py-2.5 px-4 font-mono text-zinc-950 font-bold border-r border-zinc-100">{rec.batchNo}</td>
                     <td className={`py-2.5 px-4 text-right font-mono font-bold border-r border-zinc-100 ${rec.qtyReceived > 0 ? "text-emerald-700 font-black" : "text-zinc-400"}`}>
                       {rec.qtyReceived > 0 ? `+${rec.qtyReceived.toLocaleString()}` : "-"}

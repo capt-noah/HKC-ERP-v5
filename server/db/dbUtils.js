@@ -105,6 +105,7 @@ export function normalizeBodyToDbColumns(body, validCols) {
     performedBy: "performed_by",
     nameEntered: "performed_by",
     movementDate: "movement_date",
+    intakeDate: "intake_date",
     transferNo: "transfer_no",
     fromWarehouse: "from_warehouse_id",
     fromWarehouseId: "from_warehouse_id",
@@ -816,6 +817,7 @@ export function unwrapRow(row, storage) {
 
   // Normalization for hkc_doc_records
   if (out.shipment_id !== undefined && out.shipmentId === undefined) out.shipmentId = out.shipment_id
+  if (out.bill_number !== undefined && out.billNumber === undefined) out.billNumber = out.bill_number
   if (out.items_description !== undefined && out.itemsDescription === undefined) out.itemsDescription = out.items_description
   if (out.record_date !== undefined) {
     if (out.record_date instanceof Date) {

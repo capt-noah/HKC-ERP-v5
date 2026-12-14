@@ -212,7 +212,7 @@ export function FinanceDateFilter({
 }
 
 export interface FinanceTableToolbarProps {
-  title: string
+  title: ReactNode
   subtitle?: string
   searchValue?: string
   onSearchChange?: (value: string) => void
@@ -275,7 +275,7 @@ export function FinanceTableToolbar({
       <div className={`flex flex-col sm:flex-row sm:items-center justify-between ${secondary ? "mb-3 sm:mb-4" : "mb-4 sm:mb-5"} gap-3 sm:gap-4`}>
         <div className="flex items-center gap-2.5">
           <div>
-            <h3 className="font-bold text-sm sm:text-base text-black">{title}</h3>
+            {typeof title === "string" ? <h3 className="font-bold text-sm sm:text-base text-black">{title}</h3> : title}
             {subtitle && <p className="text-[11px] sm:text-xs text-gray-400">{subtitle}</p>}
           </div>
 

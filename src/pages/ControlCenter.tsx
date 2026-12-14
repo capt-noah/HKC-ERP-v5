@@ -2817,10 +2817,11 @@ export default function ControlCenter() {
           <DeletionRequestsPanel />
         )}
 
-        {/* Tab Content 5: Daily Report (Transactions Ledger) */}
+        {/* Tab Content 5: Daily Sales Report */}
         {activeTab === "daily-report" && (
           <DailyReportView
             mode="admin"
+            initialReportDate={searchParams.get("reportDate")}
             initialSelectedTxId={txParam}
             onClearSelectedTxId={() => {
               if (searchParams.has("tx")) {

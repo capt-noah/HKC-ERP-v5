@@ -24,6 +24,7 @@ export default function HkcDocEditModal({
 }: HkcDocEditModalProps) {
   const { showToast, confirm } = useFeedback()
   const [shipmentId, setShipmentId] = useState("")
+  const [billNumber, setBillNumber] = useState("")
   const [itemsDescription, setItemsDescription] = useState("")
   const [type, setType] = useState<"Import" | "Export">("Import")
   const [date, setDate] = useState("")
@@ -35,6 +36,7 @@ export default function HkcDocEditModal({
   useEffect(() => {
     if (record) {
       setShipmentId(record.shipmentId || "")
+      setBillNumber(record.billNumber || "")
       setItemsDescription(record.itemsDescription || "")
       setType(record.type || "Import")
       setDate(record.date || "")
@@ -99,13 +101,17 @@ export default function HkcDocEditModal({
 
     setIsSaving(true)
     try {
-      const cleanAttachments = await ensureUploadedAttachments(attachments)
-      if (cleanAttachments.some((a) => a.fileUrl.startsWith("data:"))) {
+      const existingAttachments = record.attachments || []
+      const attachmentsChanged = attachments.length !== existingAttachments.length
+        || attachments.some((attachment, index) => attachment !== existingAttachments[index])
+      const cleanAttachments = attachmentsChanged ? await ensureUploadedAttachments(attachments) : undefined
+      if (cleanAttachments?.some((a) => a.fileUrl.startsWith("data:"))) {
         throw new Error("One or more files could not be uploaded to server storage. Please remove or re-upload them.")
       }
 
       const updated = await updateHkcDocRecord(record.id, {
         shipmentId: shipmentId.trim(),
+        billNumber: billNumber.trim() || null,
         itemsDescription: itemsDescription.trim(),
         type,
         date,
@@ -170,6 +176,17 @@ export default function HkcDocEditModal({
             </label>
 
             <label className="space-y-1 block">
+              <span className="text-[11px] font-black uppercase text-zinc-700">Bill Number</span>
+              <input
+                type="text"
+                maxLength={100}
+                value={billNumber}
+                onChange={(e) => setBillNumber(e.target.value)}
+                className="h-11 w-full border border-zinc-200 rounded-xl px-3 outline-none focus:border-emerald-500 font-mono text-zinc-800"
+              />
+            </label>
+
+            <label className="space-y-1 block">
               <span className="text-[11px] font-black uppercase text-zinc-700">Record Date <span className="text-rose-600">*</span></span>
               <input
                 type="date"
@@ -179,7 +196,7 @@ export default function HkcDocEditModal({
               />
             </label>
 
-            <label className="space-y-1 block md:col-span-2">
+            <label className="space-y-1 block">
               <span className="text-[11px] font-black uppercase text-zinc-700">Type <span className="text-rose-600">*</span></span>
               <select
                 value={type}

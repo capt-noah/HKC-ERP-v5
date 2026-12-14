@@ -8,6 +8,15 @@ function toMySqlTimestamp(val) {
   return isNaN(d.getTime()) ? new Date() : d
 }
 
+function readBillNumber(body) {
+  const value = body.billNumber !== undefined ? body.billNumber : body.bill_number
+  if (value == null) return { provided: value !== undefined, value: null }
+  if (typeof value !== "string" || value.trim().length > 100) {
+    return { error: "Bill Number must be text with at most 100 characters." }
+  }
+  return { provided: true, value: value.trim() || null }
+}
+
 /**
  * Dedicated ACID-Compliant Service for HKC Shipping Documentation Records.
  * Guarantees:
@@ -31,9 +40,9 @@ export const hkcDocsService = {
       }
 
       if (query.search) {
-        sql += " AND (`shipment_id` LIKE ? OR `items_description` LIKE ?)"
+        sql += " AND (`shipment_id` LIKE ? OR `bill_number` LIKE ? OR `items_description` LIKE ?)"
         const term = `%${query.search}%`
-        params.push(term, term)
+        params.push(term, term, term)
       }
 
       sql += " ORDER BY `record_date` DESC, `created_at` DESC"
@@ -86,12 +95,16 @@ export const hkcDocsService = {
     const itemsDescription = (body.itemsDescription || body.items_description || "").trim()
     const type = (body.type || "Import").trim()
     const recordDate = (body.recordDate || body.record_date || body.date || new Date().toISOString().slice(0, 10)).trim()
+    const billNumber = readBillNumber(body)
 
     if (!shipmentId) {
       return { status: 400, body: { error: "Validation error: shipmentId is required." } }
     }
     if (!itemsDescription) {
       return { status: 400, body: { error: "Validation error: itemsDescription is required." } }
+    }
+    if (billNumber.error || !billNumber.value) {
+      return { status: 400, body: { error: billNumber.error || "Bill Number is required." } }
     }
 
     const rawAttachments = Array.isArray(body.attachments) ? body.attachments : []
@@ -109,16 +122,17 @@ export const hkcDocsService = {
       // 1. Insert master record into hkc_doc_records
       await conn.query(
         `INSERT INTO \`hkc_doc_records\`
-         (\`id\`, \`shipment_id\`, \`items_description\`, \`type\`, \`record_date\`, \`attachments\`, \`created_at\`, \`updated_at\`)
-         VALUES (?, ?, ?, ?, ?, ?, NOW(3), NOW(3))
+         (\`id\`, \`shipment_id\`, \`bill_number\`, \`items_description\`, \`type\`, \`record_date\`, \`attachments\`, \`created_at\`, \`updated_at\`)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NOW(3), NOW(3))
          ON DUPLICATE KEY UPDATE
            \`shipment_id\` = VALUES(\`shipment_id\`),
+           \`bill_number\` = VALUES(\`bill_number\`),
            \`items_description\` = VALUES(\`items_description\`),
            \`type\` = VALUES(\`type\`),
            \`record_date\` = VALUES(\`record_date\`),
            \`attachments\` = VALUES(\`attachments\`),
            \`updated_at\` = NOW(3)`,
-        [recordId, shipmentId, itemsDescription, type, recordDate, attachmentsJson]
+        [recordId, shipmentId, billNumber.value, itemsDescription, type, recordDate, attachmentsJson]
       )
 
       // 2. Synchronize mirrored child rows in shipment_documents
@@ -151,6 +165,10 @@ export const hkcDocsService = {
    */
   async update(id, body) {
     const cleanId = String(id).trim()
+    const billNumber = readBillNumber(body)
+    if (billNumber.error) {
+      return { status: 400, body: { error: billNumber.error } }
+    }
 
     return await withTransaction(async (conn) => {
       // 1. Lock target row for update to guarantee strict transaction isolation
@@ -180,19 +198,20 @@ export const hkcDocsService = {
         }))
       }
 
-      const attachmentsJson = cleanAttachments !== null ? JSON.stringify(cleanAttachments) : existing.attachments
+      const attachmentsJson = cleanAttachments === null ? null : JSON.stringify(cleanAttachments)
 
       // 2. Perform atomic master record update
       await conn.query(
         `UPDATE \`hkc_doc_records\`
          SET \`shipment_id\` = ?,
+             \`bill_number\` = ?,
              \`items_description\` = ?,
              \`type\` = ?,
              \`record_date\` = ?,
-             \`attachments\` = ?,
+             \`attachments\` = COALESCE(?, \`attachments\`),
              \`updated_at\` = NOW(3)
          WHERE \`id\` = ?`,
-        [shipmentId, itemsDescription, type, recordDate, attachmentsJson, cleanId]
+        [shipmentId, billNumber.provided ? billNumber.value : existing.bill_number, itemsDescription, type, recordDate, attachmentsJson, cleanId]
       )
 
       // 3. Synchronize mirrored child rows in shipment_documents if attachments were updated

@@ -13,6 +13,7 @@ import { pool } from "../../db/client.js"
 import { unwrapRow } from "../../db/dbUtils.js"
 import { getLocalDateString } from "../../utils/dateUtils.js"
 import { withTransaction } from "../../db/transactionHelper.js"
+import { logger } from "../../logger.js"
 import crypto from "node:crypto"
 
 async function runInTransaction(existingConn, callback) {
@@ -1149,7 +1150,7 @@ export async function createSalesIssue(input, existingId = null, existingConn = 
       return { status: 200, body: { ...doc, savedToDb: true } }
     })
   } catch (err) {
-    console.error("[createSalesIssue error]:", err)
+    logger.error("Sales Issue creation failed", { fsNo: fs_no, salesOrderId: sales_order_id, code: err.code, message: err.message })
     return { status: 500, body: { error: "Failed to create sales issue", message: err.message } }
   }
 }
@@ -1366,7 +1367,7 @@ export async function updateSalesIssue(input, id, existingConn = null) {
       return { status: 200, body: { ...existing, ...input, total_quantity, total_amount: finalTotalAmount, items, savedToDb: true } }
     })
   } catch (err) {
-    console.error("[updateSalesIssue error]:", err)
+    logger.error("Sales Issue update failed", { issueId: id, code: err.code, message: err.message })
     return { status: 500, body: { error: "Failed to update sales issue", message: err.message } }
   }
 }
@@ -2311,7 +2312,7 @@ export async function postSalesIssue(arg1, arg2 = null, existingConn = null) {
       return { status: 200, body: { ...existing, status: "Posted", ok: true } }
     })
   } catch (err) {
-    console.error("[postSalesIssue error]:", err)
+    logger.error("Sales Issue posting failed", { issueId: id, code: err.code, message: err.message })
     return { status: 500, body: { error: "Failed to post sales issue", message: err.message } }
   }
 }

@@ -13,7 +13,7 @@ export default function InventoryDailyReport() {
           <div>
             <h1 className="text-2xl sm:text-3xl font-black text-black tracking-tight">Daily Report</h1>
             <p className="text-xs sm:text-sm text-gray-500 max-w-xl leading-relaxed mt-1">
-              Complete record of items added to inventory, items sold, store transfers, and PDF exports.
+              Review sales by day or supplier.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3 self-end md:self-start">

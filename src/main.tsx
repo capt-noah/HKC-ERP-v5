@@ -36,6 +36,7 @@ window.fetch = async (input, init) => {
   const isAuthLogin = url.includes("/api/auth/login")
   const isAuthRefresh = url.includes("/api/auth/refresh-session")
   const method = init?.method || "GET"
+  const requestToken = isApiRequest && !isAuthLogin ? useAuthStore.getState().token : null
 
   // Extract clean resource identifier (e.g. "inventory_products" from "/api/inventory_products?query=...")
   let resourceName = "api"
@@ -49,7 +50,7 @@ window.fetch = async (input, init) => {
     init.cache = "no-store"
 
     if (!isAuthLogin) {
-      const token = useAuthStore.getState().token
+      const token = requestToken
       if (token) {
         // Proactively check if token is expired before dispatching request (except when extending session)
         if (!isAuthRefresh && isTokenExpired(token)) {
@@ -83,7 +84,7 @@ window.fetch = async (input, init) => {
   // Extract server-side session expiry header if present to keep client in sync with DB
   if (isApiRequest) {
     const serverSessionExpiry = response.headers.get("x-session-expires-at")
-    if (serverSessionExpiry) {
+    if (serverSessionExpiry && requestToken && requestToken === useAuthStore.getState().token) {
       useAuthStore.getState().setSessionExpiresAt(serverSessionExpiry)
     }
   }
@@ -108,7 +109,7 @@ window.fetch = async (input, init) => {
   }
 
   // React to 401 Unauthorized or Session Revocation / Expiry responses by triggering immediate logout
-  if (isApiRequest && !isAuthLogin && (response.status === 401 || response.status === 403)) {
+  if (requestToken && (response.status === 401 || response.status === 403)) {
     try {
       const cloned = response.clone()
       const body = await cloned.json()
@@ -120,14 +121,11 @@ window.fetch = async (input, init) => {
         body?.code === "ACCOUNT_DELETED" ||
         (body?.error && /token|session|revoked|expired|invalid.*token|token missing|deactivated/i.test(String(body.error)))
 
-      if (isTokenIssue) {
+      if (isTokenIssue && requestToken === useAuthStore.getState().token) {
         handleAuthExpiry()
       }
     } catch {
-      const token = localStorage.getItem("auth_token") || localStorage.getItem("token")
-      if (!token) {
-        handleAuthExpiry()
-      }
+      // A proxy can return an HTML error before the request reaches the API.
     }
   }
 

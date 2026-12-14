@@ -12,6 +12,7 @@ interface StockBinEntryModalProps {
   entry: BinCardMovementEntry | null
   onClose: () => void
   onSave: (productId: string, entryData: Omit<BinCardMovementEntry, "id" | "balance">, entryId?: string) => Promise<void>
+  onSaveIntakeDate: (productId: string, entryId: string, intakeDate: string) => Promise<void>
   onDelete?: (productId: string, entryId: string) => Promise<void>
 }
 
@@ -21,6 +22,7 @@ export default function StockBinEntryModal({
   entry,
   onClose,
   onSave,
+  onSaveIntakeDate,
   onDelete
 }: StockBinEntryModalProps) {
   const erp = useErpStore()
@@ -47,7 +49,7 @@ export default function StockBinEntryModal({
     if (entry) {
       const isRec = entry.type === "entry" || Number(entry.qtyReceived || 0) > 0
       setMovementType(isRec ? "received" : "issued")
-      setDate(entry.date || new Date().toISOString().slice(0, 10))
+      setDate(((isRec ? entry.intakeDate : undefined) || entry.date || new Date().toISOString()).slice(0, 10))
       setBatchNo(entry.batchNo || "")
       setQuantity(String(isRec ? entry.qtyReceived : entry.qtyIssued))
       setMfgDate(entry.mfgDate || (product as any)?.mfgDate || product?.manufacturingDate || "")
@@ -78,15 +80,37 @@ export default function StockBinEntryModal({
 
   if (!isOpen || !product) return null
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    const isRec = movementType === "received"
+    const editingReceipt = entry && (entry.type === "entry" || entry.qtyReceived > 0)
+    if (date && isRec && editingReceipt
+      && batchNo.trim().toUpperCase() === entry.batchNo.toUpperCase()
+      && mfgDate === (entry.mfgDate || (product as Product & { mfgDate?: string }).mfgDate || product.manufacturingDate || "")
+      && expiryDate === (entry.expiryDate || product.expiry || "")
+      && party === (entry.party || "")
+      && sellingPrice === String(entry.sellingPrice ?? product.sellingPrice ?? "")
+      && remark === (entry.remark || "")) {
+      setIsSaving(true)
+      try {
+        if (date !== entry.intakeDate) {
+          await onSaveIntakeDate(product.id, entry.id, date)
+          showToast("Intake date updated", "success")
+        }
+        onClose()
+      } catch (err) {
+        showToast("Save Error", "warning", err instanceof Error ? err.message : "Could not update the intake date.")
+      } finally {
+        setIsSaving(false)
+      }
+      return
+    }
     const qtyNum = Number(quantity)
     if (!date || !batchNo.trim() || !Number.isFinite(qtyNum) || qtyNum <= 0) {
       showToast("Validation Error", "warning", "Please provide a valid date, batch number, and positive quantity.")
       return
     }
 
-    const isRec = movementType === "received"
     const effectiveUnitPrice = unitPrice ? Number(unitPrice) : (product?.unitCost !== undefined ? Number(product.unitCost) : undefined)
 
     if (isRec && (!effectiveUnitPrice || effectiveUnitPrice <= 0)) {
@@ -113,7 +137,8 @@ export default function StockBinEntryModal({
     try {
       const entryPayload: Omit<BinCardMovementEntry, "id" | "balance"> = {
         type: isRec ? "entry" : "leave",
-        date,
+        date: isRec && entry ? entry.date : date,
+        intakeDate: isRec ? date : undefined,
         batchNo: batchNo.trim().toUpperCase(),
         qtyReceived: isRec ? qtyNum : 0,
         qtyIssued: !isRec ? qtyNum : 0,
@@ -242,8 +267,11 @@ export default function StockBinEntryModal({
             {/* Date & Batch */}
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
-                <label className="block text-[10px] font-black uppercase text-zinc-500">Date *</label>
+                <label htmlFor="stock-movement-date" className="block text-[10px] font-black uppercase text-zinc-500">
+                  {movementType === "received" ? "Intake Date" : "Date"} *
+                </label>
                 <input
+                  id="stock-movement-date"
                   type="date"
                   required
                   value={date}
