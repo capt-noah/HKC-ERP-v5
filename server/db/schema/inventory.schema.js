@@ -112,6 +112,7 @@ export const stockMovements = mysqlTable("stock_movements", {
   unitPrice: decimal("unit_price", { precision: 18, scale: 2 }).default("0"),
   balanceAfter: decimal("balance_after", { precision: 18, scale: 2 }).default("0").notNull(),
   batchNo: varchar("batch_no", { length: 100 }),
+  sourceBatchId: varchar("source_batch_id", { length: 255 }),
   expiryDate: varchar("expiry_date", { length: 50 }),
   referenceType: varchar("reference_type", { length: 50 }),
   referenceId: varchar("reference_id", { length: 191 }),

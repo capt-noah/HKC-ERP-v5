@@ -11,7 +11,7 @@ import { listSalesIssues, type SalesIssue } from "@/lib/salesIssuesApi"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useAuthStore } from "@/lib/authStore"
 import { getUserPermittedWarehouses } from "@/lib/warehouses"
-import { CustomerReceivablesSection } from "@/components/receivables/CustomerReceivablesSection"
+import { CustomerReceivablesSection, useCustomerReceivables } from "@/components/receivables/CustomerReceivablesSection"
 
 function money(value: number) {
   return Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -65,7 +65,7 @@ export default function SalesDashboard() {
     setSalesLoading(true)
     void erp.loadSalesData(true)
     void erp.loadInventoryData(true)
-    void financeStore.loadFromApi()
+    void financeStore.loadFromApi(true)
     listSalesIssues(params)
       .then((result: any) => {
         const rows = Array.isArray(result) ? result : Array.isArray(result?.rows) ? result.rows : []
@@ -121,42 +121,8 @@ export default function SalesDashboard() {
   }, [salesIssues, isScoped, permittedWarehouses])
 
   const postedIssues = safeIssues.filter((issue) => issue?.status === "Posted")
-  const creditIssues = safeIssues.filter((issue) => (issue?.payment_type || "Cash").toLowerCase() === "credit")
-  const totalCustomerCreditDue = creditIssues.reduce((sum, issue) => {
-    const total = Number(issue?.total_amount || 0)
-    const paid = Number(issue?.amount_paid || 0)
-    const due = typeof issue?.balance_due === "number" ? Math.max(0, issue.balance_due) : Math.max(0, total - paid)
-    return sum + due
-  }, 0)
-
-  const receivableItems = useMemo(() => {
-    return safeIssues
-      .filter((si) => si?.status !== "Cancelled")
-      .map((si: any) => {
-        const isCash = (si.payment_type || "Cash").toLowerCase() === "cash"
-        const totalAmount = Number(si.total_amount || 0)
-        const amountPaid = isCash ? totalAmount : Number(si.amount_paid || 0)
-        const balanceDue = isCash ? 0 : (typeof si.balance_due === "number" ? Math.max(0, si.balance_due) : Math.max(0, totalAmount - amountPaid))
-        const percentPaid = totalAmount > 0 ? Math.min(100, Math.round((amountPaid / totalAmount) * 100)) : (isCash ? 100 : 0)
-        const isPaid = isCash || (totalAmount > 0 && amountPaid >= totalAmount) || balanceDue <= 0.01 || si.settlement_status === "Fully Settled"
-
-        return {
-          id: si.id,
-          fs_no: si.fs_no || si.id,
-          reference_no: si.reference_no || "",
-          sale_date: si.sale_date || "",
-          customer_name: si.customer_name || "Customer",
-          payment_type: si.payment_type || "Credit",
-          calculatedTotal: totalAmount,
-          calculatedPaid: amountPaid,
-          calculatedDue: balanceDue,
-          percentPaid,
-          effectiveSettlement: (isPaid ? "Paid" : amountPaid > 0 ? "Ongoing" : "Unpaid") as "Unpaid" | "Ongoing" | "Paid",
-          sales_issue_id: si.id,
-        }
-      })
-      .filter((si) => si.calculatedDue > 0.01 && si.effectiveSettlement !== "Paid")
-  }, [safeIssues])
+  const { items: receivableItems, isLoading: receivablesLoading } = useCustomerReceivables()
+  const totalCustomerCreditDue = receivableItems.reduce((sum, item) => sum + item.calculatedDue, 0)
   const issuedAmount = postedIssues.reduce((sum, issue) => sum + Number(issue?.total_amount || 0), 0)
   const postedIssueCount = postedIssues.length
   const openSalesOrders = scopedSalesOrders.filter(
@@ -195,10 +161,11 @@ export default function SalesDashboard() {
         <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {isLoading ? Array.from({ length: 4 }).map((_, index) => <MetricSkeleton key={index} />) : [
             { label: "Posted Sales", value: `ETB ${money(issuedAmount)}`, note: `${postedIssues.length.toLocaleString()} posted issues`, Icon: DollarSign },
-            { label: "Receivables (AR Due)", value: `ETB ${money(totalCustomerCreditDue)}`, note: `${creditIssues.length.toLocaleString()} credit issues pending`, Icon: DollarSign },
+            { label: "Receivables (AR Due)", value: `ETB ${money(totalCustomerCreditDue)}`, note: `${receivableItems.length.toLocaleString()} credit issues pending`, Icon: DollarSign, loading: receivablesLoading },
             { label: "Issued Records", value: postedIssueCount.toLocaleString(), note: "Posted sales issue records", Icon: PackageCheck },
             { label: "Open Orders", value: `ETB ${money(openOrderAmount)}`, note: `${openSalesOrders.length.toLocaleString()} unfulfilled orders`, Icon: Truck },
           ].map((card) => {
+            if (card.loading) return <MetricSkeleton key={card.label} />
             const Icon = card.Icon
             return (
               <GlassCard key={card.label} className="p-5">
@@ -254,7 +221,7 @@ export default function SalesDashboard() {
           <GlassCard className="p-6 lg:col-span-4 flex flex-col justify-between">
             <CustomerReceivablesSection
               items={receivableItems}
-              isLoading={isLoading}
+              isLoading={receivablesLoading}
               showHeader={true}
               maxHeight="max-h-[320px]"
             />

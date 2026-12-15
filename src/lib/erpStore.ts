@@ -3218,6 +3218,14 @@ class ErpStore {
       createdAt: new Date().toISOString(),
     }
 
+    if (!isRec && !isExportWarehouse(prod.warehouse, this.warehouses)) {
+      const batch = prod.batches?.find((lot) => lot.batchNo === entry.batchNo && lot.status !== "Quarantined" && Number(lot.qty) > 0)
+      if (!Number.isFinite(newEntry.qtyIssued) || newEntry.qtyIssued <= 0 ||
+        newEntry.qtyIssued > Number(batch?.qty || 0) || newEntry.qtyIssued > Number(prod.quantity || 0)) {
+        throw new Error("The issue quantity must be positive and within the selected batch’s available stock.")
+      }
+    }
+
     const currentEntries = prod.binCardEntries || []
     const updatedEntries = [...currentEntries, newEntry]
 
@@ -3229,7 +3237,7 @@ class ErpStore {
     const updatedBatches = [...(prod.batches || [])]
     let newlyCreatedBatchId: string | null = null
     if (entry.batchNo) {
-      const bIdx = updatedBatches.findIndex((b) => b.batchNo === entry.batchNo)
+      const bIdx = updatedBatches.findIndex((b) => b.batchNo === entry.batchNo && (isRec || (b.status !== "Quarantined" && Number(b.qty) > 0)))
       if (isRec) {
         if (bIdx >= 0) {
           updatedBatches[bIdx] = {
@@ -3306,8 +3314,7 @@ class ErpStore {
           }).catch((err) => console.warn("Failed to create new batch in MySQL:", err))
         }
       } else if (entry.batchNo && !isRec) {
-        const bIdx = (prod.batches || []).findIndex((b) => b.batchNo === entry.batchNo)
-        const existingBatch = bIdx >= 0 ? (prod.batches || [])[bIdx] : null
+        const existingBatch = prod.batches?.find((b) => b.batchNo === entry.batchNo && b.status !== "Quarantined" && Number(b.qty) > 0)
         if (existingBatch && (existingBatch as any).id) {
           const nextBatchQty = Math.max(0, Number(existingBatch.qty || 0) - Number(entry.qtyIssued || 0))
           await updateResource<any>("pharma_product_batches", (existingBatch as any).id, {

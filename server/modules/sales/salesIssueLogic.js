@@ -85,3 +85,94 @@ export function assertBalancedJournal(lines) {
   const credit = lines.reduce((sum, line) => sum + Number(line.credit_amount || 0), 0)
   return Math.round((debit - credit) * 100) === 0
 }
+
+export function suggestSalesIssueReference(rows, prefix) {
+  const usedNumbers = new Set()
+  const paymentType = prefix === "CSI" ? "cash" : "credit"
+  let lastFiscal = null
+  const manualDates = []
+
+  for (const row of rows) {
+    const reference = String(row.reference_no || "").trim().toUpperCase()
+    if (!reference) continue
+    const fiscal = reference.match(/^(CRSI|CSI)[ -]*(\d{8})$/)
+    const cancelled = String(row.status || "").toLowerCase() === "cancelled"
+    const dateKey = `${row.sale_date || ""} ${row.created_at || ""}`
+
+    if (fiscal) {
+      if (fiscal[1] !== prefix) continue
+      const number = Number(fiscal[2])
+      usedNumbers.add(number)
+      if (!cancelled && (!lastFiscal || dateKey > lastFiscal.dateKey ||
+        (dateKey === lastFiscal.dateKey && number > lastFiscal.number))) {
+        lastFiscal = { number, dateKey }
+      }
+      continue
+    }
+
+    if (cancelled || /^PS-/.test(reference) || /^EXP-WH[ -](?:PROCESSING|PS)$/i.test(row.warehouse_id || "")) continue
+
+    // The reference series can differ from the invoice payment terms on legacy issues.
+    const manualPrefix = reference.match(/^(CRSI|CSI)(?=[^A-Z]|$)/)?.[1]
+    if (manualPrefix ? manualPrefix === prefix : String(row.payment_type || "").trim().toLowerCase() === paymentType) {
+      manualDates.push(dateKey)
+    }
+  }
+
+  const subsequentManualCount = lastFiscal ? manualDates.filter((date) => date > lastFiscal.dateKey).length : 0
+  const format = (number) => `${prefix}${String(number).padStart(8, "0")}`
+  const findAvailable = (start) => {
+    while (usedNumbers.has(start)) start += 1
+    return format(start)
+  }
+  const start = (lastFiscal?.number || 0) + 1
+  return {
+    nextReferenceNo: findAvailable(start + subsequentManualCount),
+    plainNextReferenceNo: findAvailable(start),
+    subsequentManualCount,
+  }
+}
+
+export function salesWarehouseKey(value, warehouses = []) {
+  const key = String(value || "").trim().toUpperCase()
+  const warehouse = warehouses.find((row) => [row.id, row.code, row.name].some(
+    (field) => field && String(field).trim().toUpperCase() === key
+  ))
+  const code = String(warehouse?.code || warehouse?.id || key).toUpperCase()
+  const alias = /^(WH1)(?:-AGRI-EXP)?$|^(WH2)(?:-VET-(?:IND|CENTRAL|ALEM))?$|^(WH3)(?:-VET-(?:CHN|REGIONAL|LEBU))?$/.exec(code)
+  return alias?.slice(1).find(Boolean) || code
+}
+
+export class SalesStockConflict extends Error {
+  constructor(message) {
+    super(message)
+    this.code = "SALES_STOCK_CONFLICT"
+  }
+}
+
+export function selectPharmaIssueLots({ batches, product, warehouse, warehouses, batchId, batchNo, quantity }) {
+  const eligible = batches.filter((batch) => batch.product_id === product.id &&
+    salesWarehouseKey(batch.warehouse_id || product.warehouse_id, warehouses) === warehouse &&
+    String(batch.qa_status || "").toUpperCase() !== "QUARANTINED")
+  const exact = batchId && batchId !== batchNo
+  const selected = exact
+    ? eligible.filter((batch) => batch.id === batchId &&
+        (!batchNo || String(batch.batch_no).toUpperCase() === String(batchNo).toUpperCase()))
+    : eligible.filter((batch) => String(batch.batch_no).toUpperCase() === String(batchNo || batchId || "").toUpperCase())
+  const description = `${product.name || product.id}, batch ${batchNo || batchId || "not selected"}, ${warehouse}`
+  if (!selected.length) throw new SalesStockConflict(`Select a released batch for ${description}.`)
+
+  // Stock quantities are stored to two decimal places.
+  let remaining = Math.round(quantity * 100)
+  const allocations = []
+  for (const batch of selected) {
+    const deduct = Math.min(remaining, Math.round(Number(batch.quantity || 0) * 100))
+    if (deduct <= 0) continue
+    allocations.push({ batch, quantity: deduct / 100 })
+    remaining -= deduct
+  }
+  if (remaining > 0) {
+    throw new SalesStockConflict(`Insufficient stock for ${description}. Available: ${(Math.round(quantity * 100) - remaining) / 100}, requested: ${quantity}. Select another lot on a separate issue line if needed.`)
+  }
+  return allocations
+}

@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect } from "react"
 import { useNavigate } from "react-router-dom"
 import { Search, X, Receipt, ArrowRight, RefreshCw, CheckCircle2, ChevronRight } from "lucide-react"
 import { cn } from "@/lib/utils"
-import { useFinanceStore } from "@/lib/financeStore"
+import { financeStore } from "@/lib/financeStore"
 import { listSalesIssues } from "@/lib/salesIssuesApi"
 import {
   CustomerCreditsModal,
@@ -39,41 +39,28 @@ function formatDate(d?: string | null) {
   }
 }
 
-export const CustomerReceivablesSection: React.FC<CustomerReceivablesSectionProps> = ({
-  items: externalItems,
-  isLoading: externalLoading,
-  maxHeight = "max-h-[300px]",
-  showHeader = true,
-  className = "",
-  title = "Customer Receivables",
-}) => {
-  const navigate = useNavigate()
-  const financeStore = useFinanceStore()
-
-  const [internalItems, setInternalItems] = useState<CustomerCreditItem[]>([])
-  const [internalLoading, setInternalLoading] = useState<boolean>(false)
-  const [financeVersion, setFinanceVersion] = useState<number>(0)
-
-  const [filter, setFilter] = useState<"all" | "unpaid" | "ongoing">("all")
-  const [search, setSearch] = useState<string>("")
-  const [selectedGroup, setSelectedGroup] = useState<CustomerReceivableGroup | null>(null)
+export function useCustomerReceivables(enabled = true) {
+  const [items, setItems] = useState<CustomerCreditItem[]>([])
+  const [isLoading, setIsLoading] = useState(enabled)
+  const [financeVersion, setFinanceVersion] = useState(0)
 
   // Listen to financeStore updates if no external items are provided
   useEffect(() => {
-    if (externalItems !== undefined) return
+    if (!enabled) return
     const unsub = financeStore.subscribe(() => {
       setFinanceVersion((v) => v + 1)
     })
     return () => unsub()
-  }, [financeStore, externalItems])
+  }, [enabled])
 
   // Load internal items if not passed externally
   useEffect(() => {
-    if (externalItems !== undefined) return
+    if (!enabled) return
 
     let cancelled = false
     const loadData = async () => {
-      setInternalLoading(true)
+      setIsLoading(true)
+      if (financeStore.isLoading()) return
       try {
         const invoices = financeStore.getInvoices()
         let mappedList: CustomerCreditItem[] = []
@@ -105,11 +92,10 @@ export const CustomerReceivablesSection: React.FC<CustomerReceivablesSectionProp
             })
             .filter((inv) => inv.calculatedDue > 0.01 && inv.effectiveSettlement !== "Paid")
         } else {
-          const res = await listSalesIssues(new URLSearchParams({ limit: "100" }))
-          const rows = Array.isArray(res) ? res : (res.rows || [])
+          const { rows } = await listSalesIssues(new URLSearchParams())
           mappedList = rows
-            .filter((si: any) => si.status !== "Cancelled")
-            .map((si: any) => {
+            .filter((si) => si.status !== "Cancelled")
+            .map((si) => {
               const isCash = (si.payment_type || "Cash").toLowerCase() === "cash"
               const totalAmount = Number(si.total_amount || 0)
               const amountPaid = isCash ? totalAmount : Number(si.amount_paid || 0)
@@ -132,16 +118,16 @@ export const CustomerReceivablesSection: React.FC<CustomerReceivablesSectionProp
                 sales_issue_id: si.id,
               }
             })
-            .filter((si: any) => si.calculatedDue > 0.01 && si.effectiveSettlement !== "Paid")
+            .filter((si) => si.calculatedDue > 0.01 && si.effectiveSettlement !== "Paid")
         }
 
         if (!cancelled) {
-          setInternalItems(mappedList)
+          setItems(mappedList)
         }
-      } catch (err: any) {
+      } catch (err) {
         console.error("[CustomerReceivablesSection] loadData error:", err)
       } finally {
-        if (!cancelled) setInternalLoading(false)
+        if (!cancelled) setIsLoading(false)
       }
     }
 
@@ -149,10 +135,27 @@ export const CustomerReceivablesSection: React.FC<CustomerReceivablesSectionProp
     return () => {
       cancelled = true
     }
-  }, [externalItems, financeStore, financeVersion])
+  }, [enabled, financeVersion])
 
-  const allItems = externalItems !== undefined ? externalItems : internalItems
-  const isLoading = externalLoading !== undefined ? externalLoading : internalLoading
+  return { items, isLoading }
+}
+
+export const CustomerReceivablesSection: React.FC<CustomerReceivablesSectionProps> = ({
+  items: externalItems,
+  isLoading: externalLoading,
+  maxHeight = "max-h-[300px]",
+  showHeader = true,
+  className = "",
+  title = "Customer Receivables",
+}) => {
+  const navigate = useNavigate()
+  const internal = useCustomerReceivables(externalItems === undefined)
+  const allItems = externalItems ?? internal.items
+  const isLoading = externalLoading ?? internal.isLoading
+
+  const [filter, setFilter] = useState<"all" | "unpaid" | "ongoing">("all")
+  const [search, setSearch] = useState("")
+  const [selectedGroup, setSelectedGroup] = useState<CustomerReceivableGroup | null>(null)
 
   // 1. Group records by customer_name
   const customerGroups = useMemo(() => {

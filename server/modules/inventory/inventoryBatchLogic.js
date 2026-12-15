@@ -136,26 +136,25 @@ export async function updateBatch(id, updates = {}) {
     let targetId = cleanId
     let [rows] = await conn.query("SELECT * FROM `pharma_product_batches` WHERE id = ?", [targetId])
 
-    // Defense-in-depth fallback: if not found by primary ID, match by batch_no and optional product_id
-    if (rows.length === 0 && (normalized.batch_no || normalized.product_id)) {
-      const pId = normalized.product_id
-      const bNo = normalized.batch_no
-      if (bNo) {
-        let fallbackQuery = "SELECT * FROM `pharma_product_batches` WHERE batch_no = ?"
-        const fallbackParams = [bNo]
-        if (pId) {
-          fallbackQuery += " AND product_id = ?"
-          fallbackParams.push(pId)
-        }
-        const [fbRows] = await conn.query(fallbackQuery, fallbackParams)
-        if (fbRows.length > 0) {
-          targetId = fbRows[0].id
-          rows = fbRows
-        }
+    if (rows.length === 0 && normalized.product_id && normalized.batch_no) {
+      const [fallback] = await conn.query(
+        "SELECT * FROM pharma_product_batches WHERE batch_no = ? AND product_id = ? FOR UPDATE",
+        [normalized.batch_no, normalized.product_id]
+      )
+      const candidates = normalized.warehouse_id
+        ? fallback.filter((batch) => batch.warehouse_id === normalized.warehouse_id)
+        : fallback
+      if (candidates.length > 1) return { status: 409, body: { error: "Multiple lots share this batch number. Select the exact stock lot." } }
+      if (candidates.length === 1) {
+        targetId = candidates[0].id
+        rows = candidates
       }
     }
 
     if (rows.length === 0) return { status: 404, body: { error: `Batch '${cleanId}' not found.` } }
+    if (normalized.product_id && normalized.product_id !== rows[0].product_id) {
+      return { status: 409, body: { error: "The selected batch belongs to another product." } }
+    }
 
     const updateCols = Object.keys(normalized).filter(
       (k) => k !== "id" && k !== "created_at" && (!validCols || validCols.has(k))

@@ -170,6 +170,14 @@ salesRouter.get(["/sales-issues/next-fs-no", "/sales_issues/next-fs-no"], async 
   }
 })
 
+salesRouter.get("/sales-issues/next-reference-no", requireSalesIssueMutation, async (_req, res, next) => {
+  try {
+    res.json(await salesService.getNextReferenceNumbers())
+  } catch (err) {
+    next(err)
+  }
+})
+
 salesRouter.get(["/sales-issues", "/sales_issues"], async (req, res, next) => {
   try {
     const result = await salesService.list(req.query)

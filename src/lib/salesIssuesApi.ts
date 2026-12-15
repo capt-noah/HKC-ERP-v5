@@ -168,6 +168,16 @@ export function getNextFsNo() {
   return api<NextFsNoInfo>("/api/sales-issues/next-fs-no")
 }
 
+export interface NextReferenceNoInfo {
+  nextReferenceNo: string
+  plainNextReferenceNo: string
+  subsequentManualCount: number
+}
+
+export function getNextReferenceNumbers(signal?: AbortSignal) {
+  return api<Record<PaymentType, NextReferenceNoInfo>>("/api/sales-issues/next-reference-no", { signal })
+}
+
 export function getAvailableBatches(itemId: string, warehouseId: string) {
   const params = new URLSearchParams({ item_id: itemId, warehouse_id: warehouseId })
   return api<AvailableBatch[]>(`/api/sales-issues/batches?${params.toString()}`)

@@ -1,4 +1,4 @@
-import { availableBatchesForProduct, calculateAmount, validateSalesIssueDraft } from "./salesIssueLogic.js"
+import { availableBatchesForProduct, calculateAmount, SalesStockConflict, salesWarehouseKey, selectPharmaIssueLots, suggestSalesIssueReference, validateSalesIssueDraft } from "./salesIssueLogic.js"
 import { getResource } from "../../db/resourceRegistry.js"
 import {
   drizzleListRows,
@@ -14,6 +14,7 @@ import { unwrapRow } from "../../db/dbUtils.js"
 import { getLocalDateString } from "../../utils/dateUtils.js"
 import { withTransaction } from "../../db/transactionHelper.js"
 import { logger } from "../../logger.js"
+import { getAllWarehouses } from "../../utils/warehouseUtils.js"
 import crypto from "node:crypto"
 
 async function runInTransaction(existingConn, callback) {
@@ -726,68 +727,47 @@ async function reverseSalesIssuePosting(conn, issue) {
     const affectedProductIds = new Set()
 
     if (movements.length > 0) {
-      for (const m of movements) {
-        const prodId = m.product_id
-        const moveQty = Number(m.quantity || 0)
-        const batchNo = m.batch_no
-        if (prodId) affectedProductIds.add(prodId)
+      const issueTotals = new Map()
+      const movedTotals = new Map()
+      for (const item of items) {
+        const productId = item.product_id || item.item_id
+        issueTotals.set(productId, (issueTotals.get(productId) || 0) + Math.round(Number(item.quantity) * 100))
+      }
+      for (const movement of movements) {
+        const productId = movement.product_id
+        movedTotals.set(productId, (movedTotals.get(productId) || 0) + Math.round(Number(movement.quantity) * 100))
+      }
+      if (issueTotals.size !== movedTotals.size || [...issueTotals].some(([id, qty]) => movedTotals.get(id) !== qty)) {
+        throw new SalesStockConflict("The recorded stock differs from this Sales Issue. Reconcile its stock movements before reversing it.")
+      }
 
-        if (batchNo && !batchNo.includes(",")) {
-          await conn.query(
-            "UPDATE `pharma_product_batches` SET quantity = quantity + ?, updated_at = NOW(3) WHERE product_id = ? AND batch_no = ? LIMIT 1",
-            [moveQty, prodId, batchNo]
-          )
-        } else if (batchNo && batchNo.includes(",")) {
-          // If split across multiple batches, restore to product's earliest expiring batch
-          await conn.query(
-            "UPDATE `pharma_product_batches` SET quantity = quantity + ?, updated_at = NOW(3) WHERE product_id = ? ORDER BY expiry_date ASC LIMIT 1",
-            [moveQty, prodId]
-          )
-        } else {
-          await conn.query(
-            "UPDATE `pharma_product_batches` SET quantity = quantity + ?, updated_at = NOW(3) WHERE product_id = ? ORDER BY expiry_date DESC LIMIT 1",
-            [moveQty, prodId]
-          )
+      const warehouses = await getAllWarehouses(false, conn)
+      for (const movement of movements) {
+        const productId = movement.product_id
+        const warehouse = salesWarehouseKey(movement.warehouse_id, warehouses)
+        const [products] = await conn.query("SELECT warehouse_id FROM pharma_products WHERE id = ? FOR UPDATE", [productId])
+        const [batches] = await conn.query(
+          `SELECT * FROM pharma_product_batches WHERE product_id = ?
+            AND ${movement.source_batch_id ? "id" : "batch_no"} = ? FOR UPDATE`,
+          [productId, movement.source_batch_id || movement.batch_no]
+        )
+        const matching = batches.filter((batch) => salesWarehouseKey(batch.warehouse_id || products[0]?.warehouse_id, warehouses) === warehouse)
+        if (matching.length !== 1) {
+          throw new SalesStockConflict(`The exact lot for movement ${movement.id} could not be identified. Reconcile it before reversing the issue.`)
         }
+        await conn.query(
+          "UPDATE pharma_product_batches SET quantity = quantity + ?, updated_at = NOW(3) WHERE id = ? AND product_id = ?",
+          [movement.quantity, matching[0].id, productId]
+        )
+        affectedProductIds.add(productId)
       }
 
       await conn.query(
         "DELETE FROM `stock_movements` WHERE (reference_type = 'SALES_ISSUE' AND reference_id IN (?, ?)) OR id LIKE CONCAT('SM-SALE-', ?, '-%')",
         [issueId, fsNo, issueId]
       )
-    } else {
-      // Fallback: restore from sales_issue_items directly
-      for (const item of items) {
-        const prodId = item.product_id || item.item_id
-        const qty = Number(item.quantity || 0)
-        const batchId = item.batch_id
-        const batchNo = item.batch_no || item.batch_number
-        if (!prodId || qty <= 0) continue
-        affectedProductIds.add(prodId)
-
-        if (batchId) {
-          const [res] = await conn.query(
-            "UPDATE `pharma_product_batches` SET quantity = quantity + ?, updated_at = NOW(3) WHERE id = ?",
-            [qty, batchId]
-          )
-          if (res.affectedRows === 0 && batchNo) {
-            await conn.query(
-              "UPDATE `pharma_product_batches` SET quantity = quantity + ?, updated_at = NOW(3) WHERE product_id = ? AND batch_no = ? LIMIT 1",
-              [qty, prodId, batchNo]
-            )
-          }
-        } else if (batchNo) {
-          await conn.query(
-            "UPDATE `pharma_product_batches` SET quantity = quantity + ?, updated_at = NOW(3) WHERE product_id = ? AND batch_no = ? LIMIT 1",
-            [qty, prodId, batchNo]
-          )
-        } else {
-          await conn.query(
-            "UPDATE `pharma_product_batches` SET quantity = quantity + ?, updated_at = NOW(3) WHERE product_id = ? ORDER BY expiry_date DESC LIMIT 1",
-            [qty, prodId]
-          )
-        }
-      }
+    } else if (items.some((item) => (item.product_id || item.item_id) !== "SRV-EXP-PROCESSING" && Number(item.quantity) > 0)) {
+      throw new SalesStockConflict("No original stock movements were found. Reconcile stock before reversing this Sales Issue.")
     }
 
     // B. Recalculate parent pharma_products
@@ -923,6 +903,20 @@ export async function getNextFsNo() {
   } catch (err) {
     console.error("[getNextFsNo error]:", err)
     return { status: 500, body: { error: "Failed to calculate next FS number", message: err.message } }
+  }
+}
+
+export async function getNextReferenceNumbers() {
+  const [rows] = await pool.query(
+    `SELECT reference_no, payment_type, status, warehouse_id,
+      DATE_FORMAT(sale_date, '%Y-%m-%d') AS sale_date,
+      DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s.%f') AS created_at
+    FROM sales_issues WHERE reference_no IS NOT NULL AND TRIM(reference_no) <> ''`
+  )
+
+  return {
+    Cash: suggestSalesIssueReference(rows, "CSI"),
+    Credit: suggestSalesIssueReference(rows, "CRSI"),
   }
 }
 
@@ -1131,7 +1125,7 @@ export async function createSalesIssue(input, existingId = null, existingConn = 
             prodId,
             prodId,
             prodName,
-            batchCode,
+            item.batch_id || item.batchId || batchCode,
             batchCode,
             batchCode,
             q,
@@ -1144,12 +1138,14 @@ export async function createSalesIssue(input, existingId = null, existingConn = 
 
       // 3. Auto-post if marked Posted
       if (String(doc.status).toLowerCase() === "posted") {
-        await postSalesIssue(id, null, conn)
+        const posted = await postSalesIssue(id, null, conn)
+        if (posted.status >= 400) throw new Error(posted.body.message || posted.body.error)
       }
 
       return { status: 200, body: { ...doc, savedToDb: true } }
     })
   } catch (err) {
+    if (err instanceof SalesStockConflict) return { status: 409, body: { error: err.message } }
     logger.error("Sales Issue creation failed", { fsNo: fs_no, salesOrderId: sales_order_id, code: err.code, message: err.message })
     return { status: 500, body: { error: "Failed to create sales issue", message: err.message } }
   }
@@ -1169,11 +1165,12 @@ export async function updateSalesIssue(input, id, existingConn = null) {
       }
 
       const existing = existingRows[0]
-      const items = Array.isArray(input?.items) ? input.items : []
-      const total_quantity = items.reduce((sum, item) => sum + Number(item.quantity || item.qty || 0), 0)
+      const posted = String(existing.status).toUpperCase() === "POSTED"
+      const items = !posted && Array.isArray(input?.items) ? input.items : []
+      const total_quantity = items.length ? items.reduce((sum, item) => sum + Number(item.quantity || item.qty || 0), 0) : Number(existing.total_quantity || 0)
       const itemTotal = items.reduce((sum, item) => sum + Number(item.amount || (item.quantity * item.unit_price) || 0), 0)
 
-      const warehouse_id = input?.warehouse_id || existing.warehouse_id
+      const warehouse_id = posted ? existing.warehouse_id : input?.warehouse_id || existing.warehouse_id
       const subtotal = input?.subtotal !== undefined ? Number(input.subtotal) : (itemTotal || Number(existing.subtotal_amount || 0))
       const vat_rate = input?.vat_rate !== undefined ? Number(input.vat_rate) : (input?.tax_rate !== undefined ? Number(input.tax_rate) : Number(existing.vat_rate || 0))
       const vat_amount = input?.vat_amount !== undefined ? Number(input.vat_amount) : (input?.tax_amount !== undefined ? Number(input.tax_amount) : (vat_rate > 0 ? Math.round(subtotal * (vat_rate / 100) * 100) / 100 : 0))
@@ -1352,7 +1349,7 @@ export async function updateSalesIssue(input, id, existingConn = null) {
               prodId,
               prodId,
               prodName,
-              batchCode,
+              item.batch_id || item.batchId || batchCode,
               batchCode,
               batchCode,
               q,
@@ -1437,6 +1434,7 @@ export async function deleteSalesIssue(id, existingConn = null) {
       }
     })
   } catch (err) {
+    if (err instanceof SalesStockConflict) return { status: 409, body: { error: err.message } }
     console.error("[deleteSalesIssue error]:", err)
     return { status: 500, body: { error: "Failed to delete sales issue", message: err.message } }
   }
@@ -1468,8 +1466,8 @@ export async function postSalesIssue(arg1, arg2 = null, existingConn = null) {
 
       const existing = issueRows[0]
       const statusUpper = (existing.status || "").toUpperCase()
-      if (statusUpper === "POSTED") {
-        return { status: 400, body: { error: `Sales issue '${id}' is already posted.` } }
+      if (statusUpper === "POSTED" || statusUpper === "CANCELLED") {
+        return { status: 400, body: { error: `Sales issue '${id}' is already ${statusUpper.toLowerCase()}.` } }
       }
 
       // 1. Fetch items
@@ -1478,10 +1476,11 @@ export async function postSalesIssue(arg1, arg2 = null, existingConn = null) {
         [existing.id, existing.fs_no]
       )
       const itemsToProcess = itemRows.length > 0 ? itemRows : (existing.items || [])
+      if (!itemsToProcess.length) throw new SalesStockConflict("Add at least one item before posting.")
 
-      // 2. Fetch products for matching
-      const [pharmaProds] = await conn.query("SELECT * FROM `pharma_products`")
-      const [exportProds] = await conn.query("SELECT * FROM `export_products`")
+      const warehouses = await getAllWarehouses(false, conn)
+      const issueWarehouse = salesWarehouseKey(existing.warehouse_id, warehouses)
+      const warehouseIsMulti = /MULTI/.test(issueWarehouse)
 
       let totalCost = 0
       let totalAmount = 0
@@ -1489,67 +1488,55 @@ export async function postSalesIssue(arg1, arg2 = null, existingConn = null) {
 
       for (const item of itemsToProcess) {
         const prodId = item.product_id || item.item_id
-        const itemName = (item.item_name || "").toLowerCase().trim()
         const issueQty = Number(item.quantity || 0)
         const itemSellingPrice = Number(item.unit_price || 0)
+        if (prodId === "SRV-EXP-PROCESSING" && /^EXP-WH[ -](PROCESSING|PS)$/.test(issueWarehouse) &&
+            Number.isFinite(issueQty) && issueQty > 0) {
+          totalQty += issueQty
+          totalAmount += issueQty * itemSellingPrice
+          continue
+        }
+        const [pharmaRows] = await conn.query("SELECT * FROM pharma_products WHERE id = ? FOR UPDATE", [prodId])
+        const [exportRows] = await conn.query("SELECT * FROM export_products WHERE id = ? FOR UPDATE", [prodId])
+        const matchedPharma = pharmaRows[0]
+        const matchedExport = exportRows[0]
+
+        if (!Number.isFinite(issueQty) || issueQty <= 0 || (!matchedPharma && !matchedExport) || (matchedPharma && matchedExport)) {
+          throw new SalesStockConflict(`Check the product and quantity for ${item.item_name || prodId} before posting.`)
+        }
+
+        const prod = matchedPharma || matchedExport
+        const productWarehouse = salesWarehouseKey(prod.warehouse_id, warehouses)
+        const warehouse = warehouseIsMulti ? productWarehouse : issueWarehouse
+        if (!warehouse || warehouse !== productWarehouse) {
+          throw new SalesStockConflict(`${prod.name || prodId} belongs to ${productWarehouse || "an unspecified warehouse"}, not ${warehouse || "the selected warehouse"}. Select the correct stock record.`)
+        }
 
         totalQty += issueQty
         totalAmount += issueQty * itemSellingPrice
+        const realProdId = prod.id
 
-        // Match export or pharma: ID match MUST strictly precede name match
-        let targetBatchNo = item.batch_no || item.batch_number
-        let targetBatchId = item.batch_id
-
-        let matchedExport = prodId ? exportProds.find(p => p.id === prodId) : null
-        let matchedPharma = prodId ? pharmaProds.find(p => p.id === prodId) : null
-
-        // Disambiguate parent product using batch if product has multiple parents (e.g. multi-batch records)
-        if (targetBatchNo || targetBatchId) {
-          const [batchMatches] = await conn.query(
-            "SELECT product_id FROM `pharma_product_batches` WHERE (batch_no = ? OR id = ?) LIMIT 1",
-            [targetBatchNo || "", targetBatchId || ""]
-          )
-          if (batchMatches.length > 0 && batchMatches[0].product_id) {
-            const batchParentId = batchMatches[0].product_id
-            const foundPharma = pharmaProds.find(p => p.id === batchParentId)
-            if (foundPharma) {
-              matchedPharma = foundPharma
-            }
-          }
-        }
-
-        if (!matchedExport && !matchedPharma && itemName) {
-          matchedExport = exportProds.find(p => p.name && p.name.toLowerCase().trim() === itemName) || null
-          matchedPharma = pharmaProds.find(p => p.name && p.name.toLowerCase().trim() === itemName) || null
-        }
-
-        const isWh1 =
-          isExportWarehouse(existing.warehouse_id) ||
-          Boolean(matchedExport) ||
-          (matchedPharma && isExportWarehouse(matchedPharma.warehouse_id))
-
-        if (isWh1) {
-          const prod = matchedExport || matchedPharma
-          const realProdId = prod?.id || prodId
+        if (matchedExport) {
           const unitCost = Number(prod?.unit_cost || 0)
 
           let remainingToDeduct = issueQty
           let totalDeductedCost = 0
 
           let grvRows = []
-          if (item.batch_id) {
+          if (item.batch_id && item.batch_id !== item.batch_no) {
             const [selectedRows] = await conn.query(
-              "SELECT * FROM `export_warehouse_movements` WHERE id = ? AND net_quantity > 0 FOR UPDATE",
-              [item.batch_id]
+              "SELECT * FROM `export_warehouse_movements` WHERE id = ? AND product_id = ? AND (movement_type = 'GRV_ENTRY' OR movement_type = 'entry') AND net_quantity > 0 FOR UPDATE",
+              [item.batch_id, realProdId]
             )
-            grvRows = selectedRows
+            grvRows = selectedRows.filter((grv) => salesWarehouseKey(grv.warehouse_id || prod.warehouse_id, warehouses) === warehouse)
+            if (!grvRows.length) throw new SalesStockConflict(`Select an available receipt for ${prod.name} in ${warehouse}.`)
           }
           if (grvRows.length === 0) {
             const [allActiveGrvs] = await conn.query(
               "SELECT * FROM `export_warehouse_movements` WHERE product_id = ? AND (movement_type = 'GRV_ENTRY' OR movement_type = 'entry') AND net_quantity > 0 ORDER BY movement_date ASC, created_at ASC FOR UPDATE",
               [realProdId]
             )
-            grvRows = allActiveGrvs
+            grvRows = allActiveGrvs.filter((grv) => salesWarehouseKey(grv.warehouse_id || prod.warehouse_id, warehouses) === warehouse)
           }
 
           for (const grv of grvRows) {
@@ -1565,6 +1552,10 @@ export async function postSalesIssue(arg1, arg2 = null, existingConn = null) {
               "UPDATE `export_warehouse_movements` SET net_quantity = ?, updated_at = NOW(3) WHERE id = ?",
               [newNet, grv.id]
             )
+          }
+
+          if (remainingToDeduct > 0.000001) {
+            throw new SalesStockConflict(`Insufficient stock for ${prod.name} in ${warehouse}. Available: ${Number((issueQty - remainingToDeduct).toFixed(4))}, requested: ${issueQty}.`)
           }
 
           const leaveCOGSUnitCost = issueQty > 0 && totalDeductedCost > 0 ? Math.round((totalDeductedCost / issueQty) * 100) / 100 : unitCost
@@ -1627,125 +1618,50 @@ export async function postSalesIssue(arg1, arg2 = null, existingConn = null) {
             ]
           )
         } else {
-          // Pharma (WH2 / WH3)
-          const prod = matchedPharma || matchedExport
-          const realProdId = prod?.id || prodId
-          const unitCost = Number(prod?.unit_cost || 0)
-
-          let targetBatchId = item.batch_id
-          let targetBatchNo = item.batch_no || item.batch_number
-          let remainingPharmaDeduct = issueQty
-          let totalDeductedPharmaCost = 0
-          const deductedBatchNos = []
-
-          if (targetBatchId) {
-            const [bRows] = await conn.query(
-              "SELECT * FROM `pharma_product_batches` WHERE (id = ? OR (product_id = ? AND batch_no = ?)) AND quantity > 0 AND (qa_status != 'Quarantined' OR qa_status IS NULL) FOR UPDATE",
-              [targetBatchId, realProdId, targetBatchId]
-            )
-            for (const b of bRows) {
-              if (remainingPharmaDeduct <= 0) break
-              const curQty = Number(b.quantity || 0)
-              const deduct = Math.min(curQty, remainingPharmaDeduct)
-              remainingPharmaDeduct -= deduct
-              const bCost = Number(b.unit_cost || unitCost)
-              totalDeductedPharmaCost += deduct * bCost
-              if (b.batch_no && !deductedBatchNos.includes(b.batch_no)) {
-                deductedBatchNos.push(b.batch_no)
-              }
-              await conn.query(
-                "UPDATE `pharma_product_batches` SET quantity = GREATEST(0, quantity - ?), updated_at = NOW(3) WHERE id = ?",
-                [deduct, b.id]
-              )
-            }
+          if (Math.abs(Math.round(issueQty * 100) / 100 - issueQty) > 0.000001) {
+            throw new SalesStockConflict(`Use at most two decimal places for ${prod.name}.`)
           }
-
-          if (remainingPharmaDeduct > 0 && targetBatchNo) {
-            const [bRows] = await conn.query(
-              "SELECT * FROM `pharma_product_batches` WHERE product_id = ? AND batch_no = ? AND quantity > 0 AND (qa_status != 'Quarantined' OR qa_status IS NULL) ORDER BY expiry_date ASC, created_at ASC FOR UPDATE",
-              [realProdId, targetBatchNo]
-            )
-            for (const b of bRows) {
-              if (remainingPharmaDeduct <= 0) break
-              const curQty = Number(b.quantity || 0)
-              const deduct = Math.min(curQty, remainingPharmaDeduct)
-              remainingPharmaDeduct -= deduct
-              const bCost = Number(b.unit_cost || unitCost)
-              totalDeductedPharmaCost += deduct * bCost
-              if (b.batch_no && !deductedBatchNos.includes(b.batch_no)) {
-                deductedBatchNos.push(b.batch_no)
-              }
-              await conn.query(
-                "UPDATE `pharma_product_batches` SET quantity = GREATEST(0, quantity - ?), updated_at = NOW(3) WHERE id = ?",
-                [deduct, b.id]
-              )
-            }
-          }
-
-          if (remainingPharmaDeduct > 0) {
-            const [bRows] = await conn.query(
-              "SELECT * FROM `pharma_product_batches` WHERE product_id = ? AND quantity > 0 AND (qa_status != 'Quarantined' OR qa_status IS NULL) ORDER BY expiry_date ASC, created_at ASC FOR UPDATE",
-              [realProdId]
-            )
-            for (const b of bRows) {
-              if (remainingPharmaDeduct <= 0) break
-              const curQty = Number(b.quantity || 0)
-              const deduct = Math.min(curQty, remainingPharmaDeduct)
-              remainingPharmaDeduct -= deduct
-              const bCost = Number(b.unit_cost || unitCost)
-              totalDeductedPharmaCost += deduct * bCost
-              if (b.batch_no && !deductedBatchNos.includes(b.batch_no)) {
-                deductedBatchNos.push(b.batch_no)
-              }
-              await conn.query(
-                "UPDATE `pharma_product_batches` SET quantity = GREATEST(0, quantity - ?), updated_at = NOW(3) WHERE id = ?",
-                [deduct, b.id]
-              )
-            }
-          }
-
-          if (remainingPharmaDeduct > 0) {
-            totalDeductedPharmaCost += remainingPharmaDeduct * unitCost
-          }
-
-          const leavePharmaCOGSUnitCost = issueQty > 0
-            ? Math.round((totalDeductedPharmaCost / issueQty) * 100) / 100
-            : unitCost
-          totalCost += totalDeductedPharmaCost
 
           const [allBatches] = await conn.query(
-            "SELECT * FROM `pharma_product_batches` WHERE product_id = ? AND (qa_status != 'Quarantined' OR qa_status IS NULL)",
+            "SELECT * FROM pharma_product_batches WHERE product_id = ? ORDER BY expiry_date, created_at, id FOR UPDATE",
             [realProdId]
           )
-          const newQty = allBatches.reduce((s, b) => s + Number(b.quantity || 0), 0)
-          const totalStockVal = allBatches.reduce((s, b) => s + (Number(b.quantity || 0) * Number(b.unit_cost || 0)), 0)
-          const newWeightedCost = newQty > 0 ? Math.round((totalStockVal / newQty) * 100) / 100 : unitCost
-
-          const smId = `SM-ISSUE-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`
-          const recordedBatchNo = deductedBatchNos.length > 0 ? deductedBatchNos.join(", ") : targetBatchNo || "BATCH-ISSUE"
-          await conn.query(
-            `INSERT INTO stock_movements (
-              id, product_id, warehouse_id, movement_type, quantity, unit_cost, unit_price, selling_price,
-              balance_after, batch_no, expiry_date, reference_type, reference_id, notes, party, performed_by, movement_date,
-              created_at, updated_at
-            ) VALUES (?, ?, ?, 'ISSUE', ?, ?, ?, ?, ?, ?, ?, 'SALES_ISSUE', ?, ?, ?, 'Sales Officer', ?, NOW(3), NOW(3))`,
-            [
-              smId,
-              realProdId,
-              prod?.warehouse_id || existing.warehouse_id || "WH2",
-              issueQty,
-              leavePharmaCOGSUnitCost,
-              leavePharmaCOGSUnitCost,
-              itemSellingPrice > 0 ? itemSellingPrice : null,
-              newQty,
-              recordedBatchNo,
-              item.expiry_date || null,
-              existing.fs_no || existing.id,
-              `Sales Issue FS-${existing.fs_no || existing.id} (${existing.customer_name || 'Customer Dispatch'})`,
-              existing.customer_name || "Customer Dispatch",
-              existing.sale_date || getLocalDateString(),
-            ]
-          )
+          const allocations = selectPharmaIssueLots({
+            batches: allBatches, product: prod, warehouse, warehouses,
+            batchId: item.batch_id, batchNo: item.batch_no || item.batch_number, quantity: issueQty,
+          })
+          let newQty = allBatches
+            .filter((batch) => String(batch.qa_status || "").toUpperCase() !== "QUARANTINED")
+            .reduce((sum, batch) => sum + Number(batch.quantity || 0), 0)
+          for (const { batch, quantity } of allocations) {
+            const unitCost = Number(batch.unit_cost ?? prod.unit_cost ?? 0)
+            totalCost += quantity * unitCost
+            newQty = Math.round((newQty - quantity) * 100) / 100
+            batch.quantity = Math.round((Number(batch.quantity) - quantity) * 100) / 100
+            await conn.query(
+              "UPDATE pharma_product_batches SET quantity = ?, updated_at = NOW(3) WHERE id = ? AND product_id = ?",
+              [batch.quantity, batch.id, realProdId]
+            )
+            await conn.query(
+              `INSERT INTO stock_movements (
+                id, product_id, warehouse_id, movement_type, quantity, unit_cost, unit_price, selling_price,
+                balance_after, batch_no, source_batch_id, expiry_date, mfg_date, reference_type, reference_id,
+                notes, party, performed_by, movement_date, created_at, updated_at
+              ) VALUES (?, ?, ?, 'ISSUE', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SALES_ISSUE', ?, ?, ?, 'Sales Officer', ?, NOW(3), NOW(3))`,
+              [
+                `SM-ISSUE-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`,
+                realProdId, batch.warehouse_id || prod.warehouse_id, quantity, unitCost, unitCost,
+                itemSellingPrice > 0 ? itemSellingPrice : null, newQty, batch.batch_no, batch.id, batch.expiry_date, batch.mfg_date,
+                existing.fs_no || existing.id,
+                `Sales Issue FS-${existing.fs_no || existing.id} (${existing.customer_name || "Customer Dispatch"})`,
+                existing.customer_name || "Customer Dispatch", existing.sale_date || getLocalDateString(),
+              ]
+            )
+          }
+          const totalStockVal = allBatches
+            .filter((batch) => String(batch.qa_status || "").toUpperCase() !== "QUARANTINED")
+            .reduce((sum, batch) => sum + Number(batch.quantity || 0) * Number(batch.unit_cost || 0), 0)
+          const newWeightedCost = newQty > 0 ? Math.round((totalStockVal / newQty) * 100) / 100 : Number(prod.unit_cost || 0)
 
           const packSize = Number(prod?.quantity_per_pack || 1)
           const updatedCartons = packSize > 0 ? Math.floor(newQty / packSize) : Number(prod?.number_of_cartons || 0)
@@ -2294,6 +2210,13 @@ export async function postSalesIssue(arg1, arg2 = null, existingConn = null) {
         ]
       )
 
+      const postedAccounts = { ...parsedAccEntries, cogs_lines: glDist.cogs_lines }
+      delete postedAccounts.cogs_debit_lines
+      delete postedAccounts.cogs_credit_lines
+      await conn.query("UPDATE sales_issues SET account_entries = ? WHERE id = ?", [
+        JSON.stringify(postedAccounts), existing.id,
+      ])
+
       // 6. Update linked Sales Order
       const targetSoId = existing.sales_order_id || (existing.reference_no && String(existing.reference_no).startsWith("SO-") ? existing.reference_no : null)
       if (targetSoId) {
@@ -2312,6 +2235,10 @@ export async function postSalesIssue(arg1, arg2 = null, existingConn = null) {
       return { status: 200, body: { ...existing, status: "Posted", ok: true } }
     })
   } catch (err) {
+    if (existingConn || connArg) throw err
+    if (err instanceof SalesStockConflict) {
+      return { status: 409, body: { error: err.message } }
+    }
     logger.error("Sales Issue posting failed", { issueId: id, code: err.code, message: err.message })
     return { status: 500, body: { error: "Failed to post sales issue", message: err.message } }
   }
@@ -2346,6 +2273,7 @@ export async function cancelSalesIssue(id, existingConn = null) {
       return { status: 200, body: { ...issue, status: "Cancelled", ok: true } }
     })
   } catch (err) {
+    if (err instanceof SalesStockConflict) return { status: 409, body: { error: err.message } }
     console.error("[cancelSalesIssue error]:", err)
     return { status: 500, body: { error: "Failed to cancel sales issue", message: err.message } }
   }
@@ -2357,6 +2285,10 @@ export async function getAvailableBatches(query = {}) {
 
   try {
     const available = []
+    const warehouses = await getAllWarehouses()
+    const requestedWarehouse = salesWarehouseKey(warehouseId, warehouses)
+    const inRequestedWarehouse = (row) => !requestedWarehouse || requestedWarehouse.includes("MULTI") ||
+      salesWarehouseKey(row.warehouse_id || row.prod_wh, warehouses) === requestedWarehouse
 
     if (itemId) {
       // 1. Try relational pharma_product_batches
@@ -2365,7 +2297,7 @@ export async function getAvailableBatches(query = {}) {
         [itemId]
       )
       if (batchRows.length > 0) {
-        for (const b of batchRows) {
+        for (const b of batchRows.filter(inRequestedWarehouse)) {
           const r = unwrapRow(b, "relational")
           available.push({
             id: r.id,
@@ -2373,7 +2305,7 @@ export async function getAvailableBatches(query = {}) {
             batch_no: r.batchNo || r.batch_no || "BATCH-MAIN",
             item_id: r.productId || itemId,
             item_name: r.productName || r.product_name,
-            warehouse_id: warehouseId || r.warehouseId || r.warehouse_id || r.prodWh,
+            warehouse_id: r.warehouseId || r.warehouse_id || r.prodWh,
             available_quantity: Number(r.quantity ?? 0),
             manufacturing_date: r.mfgDate || r.mfg_date || "",
             expiry: r.expiryDate || r.expiry_date || "",
@@ -2392,7 +2324,7 @@ export async function getAvailableBatches(query = {}) {
         [itemId]
       )
       if (grvRows.length > 0) {
-        for (const g of grvRows) {
+        for (const g of grvRows.filter(inRequestedWarehouse)) {
           const r = unwrapRow(g, "relational")
           available.push({
             id: r.id,
@@ -2400,7 +2332,7 @@ export async function getAvailableBatches(query = {}) {
             batch_no: r.voucherNo || r.voucher_no || r.batchNo || r.batch_no || "GRV-ENTRY",
             item_id: r.productId || itemId,
             item_name: r.productName || r.product_name,
-            warehouse_id: warehouseId || r.warehouseId || r.warehouse_id || r.prodWh,
+            warehouse_id: r.warehouseId || r.warehouse_id || r.prodWh,
             available_quantity: Number(r.netQuantity ?? r.net_quantity ?? 0),
             manufacturing_date: r.movementDate || r.movement_date || "",
             expiry: "",
@@ -2414,53 +2346,9 @@ export async function getAvailableBatches(query = {}) {
       }
     }
 
-    const res = await inventoryService.listProducts()
-    const products = Array.isArray(res.body) ? res.body : []
-
-    for (const prod of products) {
-      if (itemId && prod.id !== itemId) continue
-      const prodBatches = Array.isArray(prod.batches) && prod.batches.length > 0
-        ? prod.batches
-        : [{ batchNo: prod.batch || prod.batch_no || "BATCH-MAIN", qty: prod.quantity || 1000, expiry: prod.expiry || prod.expiry_date }]
-
-      for (const b of prodBatches) {
-        const batchNo = b.batchNo || b.batch_no || prod.batch || prod.batch_no || "BATCH-MAIN"
-        available.push({
-          batch_id: b.id || b.batchId || batchNo,
-          batch_no: batchNo,
-          item_id: prod.id,
-          item_name: prod.name,
-          warehouse_id: warehouseId || prod.warehouse_id || prod.warehouse,
-          available_quantity: Number(b.qty ?? b.quantity ?? prod.quantity ?? 1000),
-          manufacturing_date: b.manufacturingDate || b.mfg_date || prod.manufacturingDate || prod.mfg_date || "",
-          expiry: b.expiry || b.expiry_date || prod.expiry || prod.expiry_date || "",
-          expiry_date: b.expiry || b.expiry_date || prod.expiry || prod.expiry_date || "",
-          packaging_unit: prod.unit || "Box",
-          unit_price: Number(prod.sellingPrice || prod.selling_price || prod.unitCost || prod.unit_cost || 0),
-          unit_cost: Number(b.unit_cost || prod.unitCost || prod.unit_cost || 0),
-        })
-      }
-    }
-
-    if (available.length > 0) {
-      return { status: 200, body: available }
-    }
+    return { status: 200, body: available }
   } catch (err) {
-    console.warn("getAvailableBatches exception:", err.message)
+    logger.error("Could not load available Sales Issue batches", { itemId, warehouseId, message: err.message })
+    return { status: 500, body: { error: "Could not load available batches" } }
   }
-
-  const fallbackBatch = [
-    {
-      batch_id: "BATCH-MAIN",
-      batch_no: "BATCH-MAIN",
-      item_id: itemId || "ITEM-1",
-      item_name: "Product",
-      warehouse_id: warehouseId || "WH1",
-      available_quantity: 1000,
-      packaging_unit: "Box",
-      unit_price: 1000,
-      unit_cost: 800,
-    },
-  ]
-  return { status: 200, body: fallbackBatch }
 }

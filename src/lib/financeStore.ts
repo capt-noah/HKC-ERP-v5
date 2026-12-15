@@ -927,8 +927,8 @@ class FinanceStore {
 
             // ── GL journal entries (only for posted records with valid total) ──
             if (isPosted && invoiceTotal > 0) {
-              const saleJeId = `JE-SALE-${si.id}`
-              const cogsJeId = `JE-COGS-${si.id}`
+              const saleJeId = `JE-SALE-${si.fs_no || si.id}`
+              const cogsJeId = `JE-COGS-${si.fs_no || si.id}`
 
               let rawAccEntries = si.account_entries || si.accountEntries
               if (typeof rawAccEntries === "string") {
@@ -960,7 +960,7 @@ class FinanceStore {
               const hasSaleEntry = this.entries.some((e) => e.id === saleJeId)
               const hasSaleLines = this.lines.some((l) => l.journal_entry_id === saleJeId)
 
-              if (!hasSaleEntry || !hasSaleLines || hasCustomRev) {
+              if (!hasSaleEntry || !hasSaleLines) {
                 this.entries = this.entries.filter((e) => e.id !== saleJeId)
                 this.lines = this.lines.filter((l) => l.journal_entry_id !== saleJeId)
 
@@ -1093,7 +1093,7 @@ class FinanceStore {
               const hasCogsEntry = this.entries.some((e) => e.id === cogsJeId)
               const hasCogsLines = this.lines.some((l) => l.journal_entry_id === cogsJeId)
 
-              if (!hasCogsEntry || !hasCogsLines || hasCustomCogs) {
+              if (!hasCogsEntry || !hasCogsLines) {
                 this.entries = this.entries.filter((e) => e.id !== cogsJeId)
                 this.lines = this.lines.filter((l) => l.journal_entry_id !== cogsJeId)
 

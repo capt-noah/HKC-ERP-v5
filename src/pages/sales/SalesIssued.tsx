@@ -44,12 +44,14 @@ import {
   deleteSalesIssue,
   getAvailableBatches,
   getNextFsNo,
+  getNextReferenceNumbers,
   getSalesIssue,
   listSalesIssues,
   postSalesIssue,
   updateSalesIssue,
   type AvailableBatch,
   type NextFsNoInfo,
+  type NextReferenceNoInfo,
   type PaymentType,
   type SalesIssue,
   type SalesIssueItem,
@@ -203,7 +205,9 @@ export default function SalesIssued() {
   const [suggestedFsInfo, setSuggestedFsInfo] = useState<NextFsNoInfo | null>(null)
   const [isLoadingNextFs, setIsLoadingNextFs] = useState(false)
   const fsEditedManuallyRef = useRef(false)
-  const [referenceNo, setReferenceNo] = useState("")
+  const [referenceOverride, setReferenceOverride] = useState<string | null>(null)
+  const [referenceSuggestions, setReferenceSuggestions] = useState<Record<PaymentType, NextReferenceNoInfo> | null>(null)
+  const [isLoadingReference, setIsLoadingReference] = useState(false)
   const [saleDate, setSaleDate] = useState("")
   const [customerName, setCustomerName] = useState("")
   const [custTin, setCustTin] = useState("")
@@ -481,6 +485,25 @@ export default function SalesIssued() {
       (i.item_name || "").toLowerCase().includes("cleaning service")
     )
 
+  const referenceSuggestion = !editing && !isProcessingService ? referenceSuggestions?.[paymentType] : undefined
+  const referenceNo = referenceOverride ?? referenceSuggestion?.nextReferenceNo ?? ""
+  const waitingForReference = !editing && !isProcessingService && referenceOverride === null && isLoadingReference
+
+  useEffect(() => {
+    if (!formOpen || editing) return
+    const controller = new AbortController()
+    void getNextReferenceNumbers(controller.signal)
+      .then((suggestions) => {
+        if (!controller.signal.aborted) setReferenceSuggestions(suggestions)
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!controller.signal.aborted) setIsLoadingReference(false)
+      })
+
+    return () => controller.abort()
+  }, [formOpen, editing])
+
   const pullableProcessedServices = useMemo(() => {
     return processedServices.filter((ps) => {
       if (ps.status !== "Processed") return false
@@ -623,7 +646,6 @@ export default function SalesIssued() {
       setCustomerName("")
       setCustTin("")
       setWarehouseId("")
-      setReferenceNo("")
       setPaymentType("Cash")
       setStagedPaymentAdvices([])
       setStagedTradePaperName("")
@@ -648,7 +670,7 @@ export default function SalesIssued() {
     const explicitPaymentType = (so.paymentType || so.payment_type || so.payment_method || so.paymentMethod || "").toString().trim().toLowerCase()
     const targetIsCash = explicitPaymentType === "cash" || (!explicitPaymentType && (so.payment_terms || so.paymentTerms || "").toString().toLowerCase() === "cash")
     setPaymentType(targetIsCash ? "Cash" : "Credit")
-    setReferenceNo("")
+    if (selectedPsId) setReferenceOverride(null)
     if (!saleDate) setSaleDate(getLocalDateString())
     setIssueFormErrors({})
 
@@ -715,10 +737,11 @@ export default function SalesIssued() {
         void getAvailableBatches(prodId, canonicalWarehouseId(targetWhId)).then((batches) => {
           setBatchOptions((prev) => ({ ...prev, [idx]: batches }))
           if (autoBatch && autoBatch !== "N/A" && Array.isArray(batches)) {
-            const matched = batches.find((b) => b.batch_no === autoBatch || b.batch_id === item.batch_id || b.batch_id === autoBatch)
+            const matched = batches.find((b) => b.batch_id === item.batch_id) || batches.find((b) => b.batch_no === autoBatch)
             if (matched) {
               setItems((prev) => {
-                if (!prev[idx]) return prev
+                if (prev[idx]?.item_id !== prodId || prev[idx]?.batch_no !== autoBatch ||
+                  prev[idx]?.batch_id !== (item.batch_id || autoBatch)) return prev
                 const copy = [...prev]
                 copy[idx] = {
                   ...copy[idx],
@@ -765,7 +788,7 @@ export default function SalesIssued() {
       setCustomerName("")
       setCustTin("")
       setWarehouseId("")
-      setReferenceNo("")
+      setReferenceOverride(null)
       setPaymentType("Cash")
       setStagedPaymentAdvices([])
       setStagedTradePaperName("")
@@ -782,7 +805,7 @@ export default function SalesIssued() {
     setCustTin("")
     setWarehouseId("EXP-WH Processing")
     setPaymentType("Cash")
-    setReferenceNo(ps.reference_number || ps.id)
+    setReferenceOverride(ps.reference_number || ps.id)
     setPsCalcDate(getLocalDateString())
     if (!saleDate) setSaleDate(getLocalDateString())
     setIssueFormErrors({})
@@ -1172,7 +1195,9 @@ export default function SalesIssued() {
       })
       .catch(() => {})
       .finally(() => setIsLoadingNextFs(false))
-    setReferenceNo("")
+    setReferenceOverride(null)
+    setReferenceSuggestions(null)
+    setIsLoadingReference(true)
     setSaleDate(getLocalDateString())
     setPsCalcDate(getLocalDateString())
     setSelectedPsId(null)
@@ -1196,7 +1221,6 @@ export default function SalesIssued() {
       const explicitPaymentType = (preselectedSo.paymentType || preselectedSo.payment_type || preselectedSo.payment_method || preselectedSo.paymentMethod || "").toString().trim().toLowerCase()
       const targetIsCash = explicitPaymentType === "cash" || (!explicitPaymentType && (preselectedSo.payment_terms || preselectedSo.paymentTerms || "").toString().toLowerCase() === "cash")
       setPaymentType(targetIsCash ? "Cash" : "Credit")
-      setReferenceNo("")
       const allProducts = erp.getProducts()
 
       if (Array.isArray(preselectedSo.items) && preselectedSo.items.length > 0) {
@@ -1213,10 +1237,11 @@ export default function SalesIssued() {
               void getAvailableBatches(prodId, canonicalWarehouseId(targetWhId)).then((batches) => {
                 setBatchOptions((prev) => ({ ...prev, [idx]: batches }))
                 if (autoBatch && autoBatch !== "N/A" && Array.isArray(batches)) {
-                  const matched = batches.find((b) => b.batch_no === autoBatch || b.batch_id === i.batch_id || b.batch_id === autoBatch)
+                  const matched = batches.find((b) => b.batch_id === i.batch_id) || batches.find((b) => b.batch_no === autoBatch)
                   if (matched) {
                     setItems((prev) => {
-                      if (!prev[idx]) return prev
+                      if (prev[idx]?.item_id !== prodId || prev[idx]?.batch_no !== autoBatch ||
+                        prev[idx]?.batch_id !== (i.batch_id || autoBatch)) return prev
                       const copy = [...prev]
                       copy[idx] = {
                         ...copy[idx],
@@ -1276,7 +1301,6 @@ export default function SalesIssued() {
         .finally(() => setIsDocsLoading(false))
     } else {
       setSelectedSoId(null)
-      setReferenceNo("")
       setCustomerName("")
       setCustTin("")
       setWarehouseId("")
@@ -1314,7 +1338,7 @@ export default function SalesIssued() {
       }
       setEditing(full)
       setFsNo(full.fs_no || full.id || "")
-      setReferenceNo(full.reference_no || "")
+      setReferenceOverride(full.reference_no || "")
       setSaleDate(full.sale_date ? getLocalDateString(full.sale_date) : "")
       setCustomerName(full.customer_name || (full as any).customer || "")
       const matchedCust = erp.getCustomers().find(
@@ -2139,7 +2163,7 @@ export default function SalesIssued() {
   }, [products, warehouseId])
 
   const handleSave = async () => {
-    if (isSaving) return
+    if (isSaving || waitingForReference) return
     const isWh1Active = isWH1(warehouseId) && !isProcessingService
     const errors: Record<string, string> = {}
     if (!fsNo.trim()) errors.fsNo = "FS Number is required."
@@ -2342,7 +2366,7 @@ export default function SalesIssued() {
           try {
             await saveTradeLicense({
               salesIssueId: issueId,
-              salesOrderId: resolvedSoId || referenceNo.trim() || undefined,
+              salesOrderId: resolvedSoId,
               customerName: customerName.trim() || undefined,
               fileName: stagedTradePaperName,
               fileUrl: stagedTradePaperUrl,
@@ -2358,7 +2382,7 @@ export default function SalesIssued() {
           try {
             await savePaymentAdvices({
               salesIssueId: issueId,
-              salesOrderId: resolvedSoId || referenceNo.trim() || undefined,
+              salesOrderId: resolvedSoId,
               fsNo: fsNo.trim(),
               invoiceId: `INV-SI-${issueId}`,
               advices: stagedPaymentAdvices.map((a) => ({
@@ -2377,7 +2401,7 @@ export default function SalesIssued() {
           try {
             await saveWhtReceipts({
               salesIssueId: issueId,
-              salesOrderId: resolvedSoId || referenceNo.trim() || undefined,
+              salesOrderId: resolvedSoId,
               fsNo: fsNo.trim(),
               invoiceId: `INV-SI-${issueId}`,
               receipts: stagedWhtReceipts.map((r) => ({
@@ -3189,10 +3213,54 @@ export default function SalesIssued() {
                     </div>
                   )}
                 </div>
-                <label>
-                  <span className="mb-1 block text-xs font-black uppercase text-zinc-500">Reference / SO No</span>
-                  <input value={referenceNo} onChange={(e) => setReferenceNo(e.target.value)} className="h-10 w-full rounded-xl border border-zinc-200 bg-white px-3 font-mono text-xs font-bold" placeholder="REF-XXXX or SO-XXXX" />
-                </label>
+                <div>
+                  <label className="block">
+                    <span className="mb-1 flex items-center justify-between text-xs font-black uppercase text-zinc-500">
+                      <span>Reference / SO No</span>
+                      {waitingForReference && (
+                        <span className="text-[10px] font-semibold normal-case text-zinc-400">Syncing sequence...</span>
+                      )}
+                    </span>
+                    <input
+                      value={referenceNo}
+                      onChange={(e) => setReferenceOverride(e.target.value)}
+                      className="h-10 w-full rounded-xl border border-zinc-200 bg-white px-3 font-mono text-xs font-bold"
+                      placeholder="REF-XXXX or SO-XXXX"
+                    />
+                  </label>
+                  {!editing && !isProcessingService && !isLoadingReference && !referenceSuggestion && (
+                    <p className="mt-1 text-[10px] font-semibold text-amber-700">Could not load the next reference. Enter it manually.</p>
+                  )}
+                  {referenceSuggestion && (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px] font-semibold">
+                      {referenceNo === referenceSuggestion.nextReferenceNo && referenceSuggestion.subsequentManualCount > 0 && (
+                        <>
+                          <span className="text-amber-700">
+                            Includes {referenceSuggestion.subsequentManualCount} manual issue(s)
+                          </span>
+                          {referenceSuggestion.plainNextReferenceNo !== referenceSuggestion.nextReferenceNo && (
+                            <button
+                              type="button"
+                              onClick={() => setReferenceOverride(referenceSuggestion.plainNextReferenceNo)}
+                              className="text-zinc-600 underline hover:text-zinc-950"
+                            >
+                              Use {referenceSuggestion.plainNextReferenceNo}
+                            </button>
+                          )}
+                        </>
+                      )}
+                      {referenceNo !== referenceSuggestion.nextReferenceNo && (
+                        <button
+                          type="button"
+                          onClick={() => setReferenceOverride(null)}
+                          className="text-zinc-600 underline hover:text-zinc-950"
+                        >
+                          Reset to {referenceSuggestion.nextReferenceNo}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
                 <label>
                   <span className="mb-1 block text-xs font-black uppercase text-zinc-500">Date *</span>
                   <input 
@@ -4179,7 +4247,7 @@ export default function SalesIssued() {
                 </button>
                 <button
                   type="button"
-                  disabled={isSaving || isUploadingAdvice}
+                  disabled={isSaving || isUploadingAdvice || waitingForReference}
                   onClick={() => void handleSave()}
                   className="h-10 min-w-[90px] inline-flex items-center justify-center rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 disabled:cursor-not-allowed px-5 text-xs font-black text-white transition-colors cursor-pointer gap-2"
                 >

@@ -69,7 +69,7 @@ import { useDeletionStore } from "@/lib/deletionStore"
 import { getExpiringItemsSummary } from "@/lib/expiryUtils"
 import { formatDateTimeDisplay, parseSafeDate } from "@/lib/dateUtils"
 import { resolveActivityDetails, isAutoSyncActivityLog, type UserActivityLog } from "@/lib/activityUtils"
-import { CustomerReceivablesSection } from "@/components/receivables/CustomerReceivablesSection"
+import { CustomerReceivablesSection, useCustomerReceivables } from "@/components/receivables/CustomerReceivablesSection"
 import { cn } from "@/lib/utils"
 
 const emptyHRData: HRData = { employees: [], attendance: [], leaves: [], payrollPeriods: [], payrollRecords: [] }
@@ -448,85 +448,7 @@ export default function ControlCenter() {
   const financeStore = finance
   const invoices = useMemo(() => financeStore.getInvoices(), [financeStore, financeVersion])
 
-  // Unsettled Invoices & Outstanding Customer Receivables Computation
-  interface ReceivableItem {
-    id: string
-    fs_no: string
-    reference_no: string
-    sale_date: string
-    customer_name: string
-    payment_type: string
-    calculatedTotal: number
-    calculatedPaid: number
-    calculatedDue: number
-    percentPaid: number
-    effectiveSettlement: string
-    sales_issue_id?: string
-  }
-
-  // Unsettled Invoices & Outstanding Customer Receivables Computation
-  const unsettledIssues = useMemo(() => {
-    // 1. Primary source: Active AR Invoices from Finance Store
-    let list: ReceivableItem[] = []
-    if (invoices.length > 0) {
-      list = invoices
-        .filter((inv) => inv.status !== "Cancelled" && inv.status !== "Draft" && (inv.invoice_type || (inv.purchase_order_id ? "Purchase" : "Sales")) !== "Purchase")
-        .map((inv) => {
-          const total = Number(inv.total || 0)
-          const paid = Number(inv.amount_paid || 0)
-          const due = typeof inv.balance_due === "number" ? Math.max(0, inv.balance_due) : Math.max(0, total - paid)
-          const percentPaid = total > 0 ? Math.min(100, Math.round((paid / total) * 100)) : 0
-          const isPaid = (inv.status || "").toLowerCase() === "paid" || due <= 0.01
-
-          return {
-            id: inv.id,
-            fs_no: inv.fs_no || inv.invoice_number || inv.id,
-            reference_no: inv.sales_order_id || inv.sales_issue_id || "",
-            sale_date: inv.issue_date || "",
-            customer_name: inv.customer_name || "Customer",
-            payment_type: inv.payment_terms || "Credit",
-            calculatedTotal: total,
-            calculatedPaid: paid,
-            calculatedDue: due,
-            percentPaid,
-            effectiveSettlement: isPaid ? "Paid" : paid > 0 ? "Ongoing" : "Unpaid",
-            sales_issue_id: inv.sales_issue_id,
-          }
-        })
-        .filter((inv) => inv.calculatedDue > 0.01 && inv.effectiveSettlement !== "Paid")
-    } else if (salesIssues.length > 0) {
-      // 2. Fallback only if no invoices exist in database at all
-      list = salesIssues
-        .filter((si) => si.status !== "Cancelled")
-        .map((si) => {
-          const isCash = (si.payment_type || "Cash").toLowerCase() === "cash"
-          const totalAmount = Number(si.total_amount || 0)
-          const amountPaid = isCash ? totalAmount : Number(si.amount_paid || 0)
-          const balanceDue = isCash ? 0 : (typeof si.balance_due === "number" ? Math.max(0, si.balance_due) : Math.max(0, totalAmount - amountPaid))
-          const percentPaid = totalAmount > 0 ? Math.min(100, Math.round((amountPaid / totalAmount) * 100)) : (isCash ? 100 : 0)
-          const isPaid = isCash || (totalAmount > 0 && amountPaid >= totalAmount) || balanceDue <= 0.01 || si.settlement_status === "Fully Settled"
-
-          return {
-            id: si.id,
-            fs_no: si.fs_no || si.id,
-            reference_no: si.reference_no || "",
-            sale_date: si.sale_date || "",
-            customer_name: si.customer_name || "Customer",
-            payment_type: si.payment_type || "Credit",
-            calculatedTotal: totalAmount,
-            calculatedPaid: amountPaid,
-            calculatedDue: balanceDue,
-            percentPaid,
-            effectiveSettlement: isPaid ? "Paid" : amountPaid > 0 ? "Ongoing" : "Unpaid",
-            sales_issue_id: si.id,
-          }
-        })
-        .filter((si) => si.calculatedDue > 0.01 && si.effectiveSettlement !== "Paid")
-    }
-
-    list.sort((a, b) => new Date(b.sale_date || 0).getTime() - new Date(a.sale_date || 0).getTime())
-    return list
-  }, [invoices, salesIssues])
+  const { items: unsettledIssues, isLoading: receivablesLoading } = useCustomerReceivables()
 
   // Unsettled Purchase Orders & Outstanding Supplier Payables Computation (AP)
   interface PayableItem {
@@ -1839,7 +1761,7 @@ export default function ControlCenter() {
                     </div>
 
                     {creditSectionTab === "receivables" ? (
-                      <CustomerReceivablesSection showHeader={false} maxHeight="max-h-[220px]" />
+                      <CustomerReceivablesSection items={unsettledIssues} isLoading={receivablesLoading} showHeader={false} maxHeight="max-h-[220px]" />
                     ) : (
                       <>
                         {/* Payables Total Metric Banner */}
