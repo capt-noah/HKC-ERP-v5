@@ -1,4 +1,4 @@
-import { availableBatchesForProduct, calculateAmount, SalesStockConflict, salesWarehouseKey, selectPharmaIssueLots, suggestSalesIssueReference, validateSalesIssueDraft } from "./salesIssueLogic.js"
+import { availableBatchesForProduct, calculateAmount, creditSettlement, SalesStockConflict, salesWarehouseKey, selectPharmaIssueLots, suggestSalesIssueReference, validateSalesIssueDraft } from "./salesIssueLogic.js"
 import { getResource } from "../../db/resourceRegistry.js"
 import {
   drizzleListRows,
@@ -115,6 +115,24 @@ function resolveSalesIssueAmounts(source, fallback = {}) {
 
 // ── Service Logic ─────────────────────────────────────────────────────────────
 
+async function loadCreditReceiptTotals(conn = pool, issueIds = null) {
+  const [rows] = await conn.query(
+    `SELECT COALESCE(NULLIF(p.sales_issue_id, ''), i.sales_issue_id) AS issue_id, SUM(p.amount) AS paid
+      FROM payments p
+      LEFT JOIN invoices i ON i.id = p.linked_invoice_id
+      WHERE p.direction = 'Received'
+      ${issueIds ? "AND COALESCE(NULLIF(p.sales_issue_id, ''), i.sales_issue_id) IN (?)" : ""}
+      GROUP BY issue_id`,
+    issueIds ? [issueIds] : []
+  )
+  return new Map(rows.filter((row) => row.issue_id).map((row) => [row.issue_id.toLowerCase(), Number(row.paid)]))
+}
+
+function getCreditReceived(totals, id, fsNo) {
+  const keys = new Set([id, fsNo].filter(Boolean).map((key) => String(key).toLowerCase()))
+  return [...keys].reduce((sum, key) => sum + (totals.get(key) || 0), 0)
+}
+
 export async function listSalesIssues(query = {}) {
   try {
     const sanitizedQuery = {}
@@ -127,11 +145,12 @@ export async function listSalesIssues(query = {}) {
     })
 
     const issues = Array.isArray(issuesRes.body) ? issuesRes.body : []
-    const [itemsRes, customersRes, ordersRes, productsRes] = await Promise.all([
+    const [itemsRes, customersRes, ordersRes, productsRes, receiptTotals] = await Promise.all([
       drizzleListRows({ resource: getResource("sales_issue_items") }),
       drizzleListRows({ resource: getResource("customers") }).catch(() => ({ body: [] })),
       drizzleListRows({ resource: getResource("sales_orders") }).catch(() => ({ body: [] })),
       inventoryService.listProducts().catch(() => ({ body: [] })),
+      loadCreditReceiptTotals(),
     ])
 
     const allCustomers = Array.isArray(customersRes.body) ? customersRes.body : []
@@ -206,10 +225,12 @@ export async function listSalesIssues(query = {}) {
       const { subtotal, vat_amount, vat_rate, tax_rule_id, apply_wht, wht_rate, wht_amount, total_amount, net_receivable } = calcAmounts
       const total_quantity = Number(issue.total_quantity || issue.totalQuantity || issueItems.reduce((s, i) => s + (i.quantity || 0), 0) || 0)
       const isCash = payment_type.toString().toLowerCase() === "cash"
-      const amount_paid = Number(issue.amount_paid ?? issue.amountPaid ?? (isCash ? net_receivable : 0))
-      const balance_due = isCash
-        ? 0
-        : Number(issue.balance_due ?? issue.balanceDue ?? Math.max(0, net_receivable - amount_paid))
+      const settlement = isCash ? {
+        amount_paid: Number(issue.amount_paid ?? issue.amountPaid ?? net_receivable),
+        balance_due: 0,
+        settlement_status: issue.settlement_status || "Fully Settled",
+        payment_status: issue.payment_status,
+      } : creditSettlement(net_receivable, getCreditReceived(receiptTotals, issue.id, fs_no))
 
       return {
         ...issue,
@@ -249,9 +270,7 @@ export async function listSalesIssues(query = {}) {
         totalAmount: total_amount,
         total_quantity,
         totalQuantity: total_quantity,
-        amount_paid,
-        balance_due,
-        settlement_status: issue.settlement_status || (isCash ? "Fully Settled" : (net_receivable > 0 && balance_due <= 0 ? "Fully Settled" : amount_paid > 0 ? "Ongoing" : "Unpaid")),
+        ...settlement,
         created_by: issue.created_by || issue.createdBy || "System",
         items: issueItems,
         account_entries: issue.account_entries || issue.accountEntries || null,
@@ -522,10 +541,13 @@ export async function getSalesIssue(id) {
     const { subtotal, vat_amount, vat_rate, tax_rule_id, apply_wht, wht_rate, wht_amount, total_amount, net_receivable } = calcAmounts
     const total_quantity = Number(issue.total_quantity || issue.totalQuantity || items.reduce((s, i) => s + (i.quantity || 0), 0) || 0)
     const isCash = payment_type.toString().toLowerCase() === "cash"
-    const amount_paid = Number(issue.amount_paid ?? issue.amountPaid ?? (isCash ? net_receivable : 0))
-    const balance_due = isCash
-      ? 0
-      : Number(issue.balance_due ?? issue.balanceDue ?? Math.max(0, net_receivable - amount_paid))
+    const receiptTotals = isCash ? new Map() : await loadCreditReceiptTotals(pool, [issue.id, fs_no].filter(Boolean))
+    const settlement = isCash ? {
+      amount_paid: Number(issue.amount_paid ?? issue.amountPaid ?? net_receivable),
+      balance_due: 0,
+      settlement_status: issue.settlement_status || "Fully Settled",
+      payment_status: issue.payment_status,
+    } : creditSettlement(net_receivable, getCreditReceived(receiptTotals, issue.id, fs_no))
 
     return {
       status: 200,
@@ -567,9 +589,7 @@ export async function getSalesIssue(id) {
         totalAmount: total_amount,
         total_quantity,
         totalQuantity: total_quantity,
-        amount_paid,
-        balance_due,
-        settlement_status: issue.settlement_status || (isCash ? "Fully Settled" : (net_receivable > 0 && balance_due <= 0 ? "Fully Settled" : amount_paid > 0 ? "Ongoing" : "Unpaid")),
+        ...settlement,
         created_by: issue.created_by || issue.createdBy || "System",
         items,
         account_entries: issue.account_entries || issue.accountEntries || null,
@@ -950,7 +970,7 @@ export async function createSalesIssue(input, existingId = null, existingConn = 
     : 0
   const net_receivable = Math.max(0, Math.round((input?.net_receivable ?? input?.netReceivable ?? (finalTotalAmount - wht_amount)) * 100) / 100)
   const isCash = payment_type.toString().toLowerCase() === "cash"
-  const initAmountPaid = isCash ? net_receivable : Number(input?.amount_paid ?? 0)
+  const initAmountPaid = isCash ? net_receivable : 0
   const initBalanceDue = isCash ? 0 : Math.max(0, Math.round((net_receivable - initAmountPaid) * 100) / 100)
   const initSettlement = isCash ? "Fully Settled" : (net_receivable > 0 && initBalanceDue <= 0 ? "Fully Settled" : initAmountPaid > 0 ? "Ongoing" : "Unpaid")
 
@@ -1223,14 +1243,14 @@ export async function updateSalesIssue(input, id, existingConn = null) {
 
       const payment_type = input?.payment_type || existing.payment_type || "Cash"
       const isCash = payment_type.toLowerCase() === "cash"
-      const amount_paid = input?.amount_paid !== undefined
-        ? Number(input.amount_paid)
-        : (isCash ? net_receivable : Number(existing.amount_paid || 0))
-      const balance_due = input?.balance_due !== undefined
-        ? Number(input.balance_due)
-        : (isCash ? 0 : Math.max(0, Math.round((net_receivable - amount_paid) * 100) / 100))
-      const payment_status = input?.payment_status || (balance_due <= 0 || isCash ? "Paid" : (amount_paid > 0 ? "Partially Paid" : "Unpaid"))
-      const settlement_status = input?.settlement_status || (isCash || (net_receivable > 0 && balance_due <= 0) ? "Fully Settled" : (amount_paid > 0 ? "Ongoing" : "Unpaid"))
+      const totals = isCash ? new Map() : await loadCreditReceiptTotals(conn, [existing.id, existing.fs_no].filter(Boolean))
+      const { amount_paid, balance_due, payment_status, settlement_status } = isCash ? {
+        amount_paid: Number(input?.amount_paid ?? net_receivable),
+        balance_due: Number(input?.balance_due ?? 0),
+        payment_status: input?.payment_status || "Paid",
+        settlement_status: input?.settlement_status || "Fully Settled",
+      } : creditSettlement(net_receivable, getCreditReceived(totals, existing.id, existing.fs_no))
+
 
       await conn.query(
         `UPDATE \`sales_issues\` SET
@@ -1325,6 +1345,14 @@ export async function updateSalesIssue(input, id, existingConn = null) {
           "UPDATE `stock_movements` SET reference_id = ?, notes = REPLACE(notes, ?, ?), updated_at = NOW(3) WHERE reference_id = ?",
           [newFsNo, oldFsNo, newFsNo, oldFsNo]
         ).catch((e) => console.warn("[CASCADE FS MOVEMENTS WARNING]:", e.message))
+      }
+
+      if (!isCash && posted) {
+        await conn.query(
+          `UPDATE invoices SET amount_paid=?, balance_due=?, status=?, settlement_status=?
+             WHERE sales_issue_id IN (?) AND status NOT IN ('Cancelled', 'Draft')`,
+          [amount_paid, balance_due, payment_status, settlement_status, [existing.id, existing.fs_no].filter(Boolean)]
+        )
       }
 
       if (items.length > 0) {
@@ -1522,26 +1550,30 @@ export async function postSalesIssue(arg1, arg2 = null, existingConn = null) {
           let remainingToDeduct = issueQty
           let totalDeductedCost = 0
 
-          let grvRows = []
-          if (item.batch_id && item.batch_id !== item.batch_no) {
-            const [selectedRows] = await conn.query(
-              "SELECT * FROM `export_warehouse_movements` WHERE id = ? AND product_id = ? AND (movement_type = 'GRV_ENTRY' OR movement_type = 'entry') AND net_quantity > 0 FOR UPDATE",
-              [item.batch_id, realProdId]
-            )
-            grvRows = selectedRows.filter((grv) => salesWarehouseKey(grv.warehouse_id || prod.warehouse_id, warehouses) === warehouse)
-            if (!grvRows.length) throw new SalesStockConflict(`Select an available receipt for ${prod.name} in ${warehouse}.`)
-          }
-          if (grvRows.length === 0) {
-            const [allActiveGrvs] = await conn.query(
-              "SELECT * FROM `export_warehouse_movements` WHERE product_id = ? AND (movement_type = 'GRV_ENTRY' OR movement_type = 'entry') AND net_quantity > 0 ORDER BY movement_date ASC, created_at ASC FOR UPDATE",
-              [realProdId]
-            )
-            grvRows = allActiveGrvs.filter((grv) => salesWarehouseKey(grv.warehouse_id || prod.warehouse_id, warehouses) === warehouse)
+          const [receiptRows] = await conn.query(
+            "SELECT * FROM export_warehouse_movements WHERE product_id = ? AND (movement_type = 'GRV_ENTRY' OR movement_type = 'entry') ORDER BY movement_date, created_at, id FOR UPDATE",
+            [realProdId]
+          )
+          const receipts = receiptRows.filter((grv) => salesWarehouseKey(grv.warehouse_id || prod.warehouse_id, warehouses) === warehouse)
+          const receiptNumber = String(item.batch_no || item.batch_number || "").trim().toUpperCase()
+          const requestedId = item.batch_id && item.batch_id !== item.batch_no ? String(item.batch_id) : ""
+          const hasNamedReceipt = !["", "N/A", "COMMODITY-WH1", "BATCH-MAIN"].includes(receiptNumber)
+          const hasSelection = Boolean(requestedId) || hasNamedReceipt
+          const grvRows = hasSelection
+            ? receipts.filter((grv) => {
+                const matchesNumber = [grv.voucher_no, grv.batch_no].some(
+                  (value) => String(value || "").trim().toUpperCase() === receiptNumber
+                )
+                return requestedId ? grv.id === requestedId && (!hasNamedReceipt || matchesNumber) : matchesNumber
+              })
+            : receipts
+          if (hasSelection && grvRows.length !== 1) {
+            throw new SalesStockConflict(`Select an exact receipt for ${prod.name} in ${warehouse}.`)
           }
 
           for (const grv of grvRows) {
             if (remainingToDeduct <= 0) break
-            const currentNet = Number(grv.net_quantity || 0)
+            const currentNet = Math.max(0, Number(grv.net_quantity || 0))
             const deduct = Math.min(currentNet, remainingToDeduct)
             remainingToDeduct -= deduct
             const newNet = Math.max(0, currentNet - deduct)
@@ -1704,12 +1736,11 @@ export async function postSalesIssue(arg1, arg2 = null, existingConn = null) {
       const netReceivable = Math.max(0, Math.round((grandTotal - issueWhtAmount) * 100) / 100)
 
       const isCash = (existing.payment_type || "").toString().toLowerCase() === "cash"
-      const existingPaid = isCash ? netReceivable : Number(existing.amount_paid || 0)
-      const existingBal = isCash ? 0 : Math.max(0, Math.round((netReceivable - existingPaid) * 100) / 100)
-      const isFullySettled = isCash || (netReceivable > 0 && existingBal <= 0)
-
-      const paymentStatus = isFullySettled ? "Paid" : (existingPaid > 0 ? "Partially Paid" : "Unpaid")
-      const settlementStatus = isFullySettled ? "Fully Settled" : (existingPaid > 0 ? "Ongoing" : "Unpaid")
+      const totals = isCash ? new Map() : await loadCreditReceiptTotals(conn, [existing.id, existing.fs_no].filter(Boolean))
+      const settlement = creditSettlement(netReceivable, isCash ? netReceivable : getCreditReceived(totals, existing.id, existing.fs_no))
+      const { amount_paid: existingPaid, balance_due: existingBal } = settlement
+      const paymentStatus = isCash ? "Paid" : settlement.payment_status
+      const settlementStatus = isCash ? "Fully Settled" : settlement.settlement_status
 
       await conn.query(
         `UPDATE \`sales_issues\` SET
@@ -2293,7 +2324,7 @@ export async function getAvailableBatches(query = {}) {
     if (itemId) {
       // 1. Try relational pharma_product_batches
       const [batchRows] = await pool.query(
-        "SELECT b.*, p.name as product_name, p.unit, p.selling_price as prod_selling_price, p.unit_cost as prod_unit_cost, p.warehouse_id as prod_wh FROM `pharma_product_batches` b JOIN `pharma_products` p ON b.product_id = p.id WHERE b.product_id = ? AND (b.qa_status != 'Quarantined' OR b.qa_status IS NULL) AND b.quantity > 0 ORDER BY b.expiry_date ASC, b.created_at ASC",
+        "SELECT b.*, p.name as product_name, p.unit, p.selling_price as prod_selling_price, p.unit_cost as prod_unit_cost, p.warehouse_id as prod_wh FROM `pharma_product_batches` b JOIN `pharma_products` p ON b.product_id = p.id WHERE b.product_id = ? AND (b.qa_status != 'Quarantined' OR b.qa_status IS NULL) ORDER BY b.expiry_date ASC, b.created_at ASC, b.id ASC",
         [itemId]
       )
       if (batchRows.length > 0) {

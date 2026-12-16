@@ -197,7 +197,10 @@ export default function SalesIssued() {
   const [editing, setEditing] = useState<SalesIssue | null>(null)
   const [isSaving, setIsSaving] = useState(false)
   const [printingIssue, setPrintingIssue] = useState<SalesIssue | null>(null)
-  const [batchOptions, setBatchOptions] = useState<Record<number, AvailableBatch[]>>({})
+  const [lotAvailability, setLotAvailability] = useState<{
+    key: string
+    lots: Record<string, AvailableBatch[]>
+  } | null>(null)
   const [selectedSoId, setSelectedSoId] = useState<string | null>(null)
   const [orderSearch, setOrderSearch] = useState("")
   const [issueFormErrors, setIssueFormErrors] = useState<Record<string, string>>({})
@@ -638,6 +641,43 @@ export default function SalesIssued() {
     return warehouse?.id || value
   }
 
+  const postedIssue = editing?.status?.toLowerCase() === "posted"
+  const lotWarehouse = canonicalWarehouseId(warehouseId)
+  const lotProductIds = JSON.stringify([...new Set(items.map((item) => item.item_id).filter(Boolean))].sort())
+  const lotAvailabilityKey = JSON.stringify([lotWarehouse, lotProductIds])
+  const availableLots = lotAvailability?.key === lotAvailabilityKey ? lotAvailability.lots : undefined
+
+  useEffect(() => {
+    if (!formOpen || postedIssue || isProcessingService || !lotWarehouse || isWH1(lotWarehouse)) return
+    let active = true
+    setLotAvailability(null)
+    const products: string[] = JSON.parse(lotProductIds)
+    void Promise.all(products.map(async (productId) => {
+      try {
+        return [productId, await getAvailableBatches(productId, lotWarehouse)] as const
+      } catch {
+        return null
+      }
+    })).then((results) => {
+      if (active) {
+        const successful = results.filter((result) => result !== null)
+        setLotAvailability({ key: lotAvailabilityKey, lots: Object.fromEntries(successful) })
+      }
+    })
+
+    return () => { active = false }
+  }, [formOpen, postedIssue, isProcessingService, lotWarehouse, lotProductIds, lotAvailabilityKey])
+
+  const selectedLot = (item: SalesIssueItem) => {
+    const batches = availableLots?.[item.item_id] || []
+    if (item.batch_id && item.batch_id !== item.batch_no) {
+      return batches.find((batch) => batch.batch_id === item.batch_id && batch.batch_no === item.batch_no)
+    }
+    if (!item.batch_no) return undefined
+    const matches = batches.filter((batch) => batch.batch_no.toUpperCase() === item.batch_no.toUpperCase())
+    return matches.length === 1 ? matches[0] : undefined
+  }
+
   const handleSelectPullSalesOrder = async (so: any) => {
     if (selectedSoId === so.id) {
       setSelectedSoId(null)
@@ -713,12 +753,11 @@ export default function SalesIssued() {
     const newItems: SalesIssueItem[] = []
     const allProducts = erp.getProducts()
 
-    ;(so.items || []).forEach((item: any, idx: number) => {
+    ;(so.items || []).forEach((item: any) => {
       const prod = allProducts.find((p) => p.id === (item.productId || item.item_id || item.id))
       const autoBatch = targetIsWh1 
         ? "N/A" 
-        : (item.batch_no || item.batch || prod?.batches?.[0]?.batchNo || prod?.batch || "")
-      const availQty = prod?.quantity || item.available_quantity || 1000
+        : (item.batch_no || item.batch || "")
 
       newItems.push({
         item_id: item.productId || item.item_id || item.id,
@@ -726,35 +765,13 @@ export default function SalesIssued() {
         batch_id: item.batch_id || autoBatch,
         batch_no: autoBatch,
         packaging_unit: item.unit || item.packaging_unit || (targetIsWh1 ? "Quintal" : "Box"),
-        available_quantity: availQty,
+        available_quantity: 0,
         quantity: item.qty || item.quantity || 1,
         unit_price: item.unitPrice || item.unit_price || 0,
         amount: (item.qty || item.quantity || 1) * (item.unitPrice || item.unit_price || 0),
       })
 
-      if (!targetIsWh1 && (item.productId || item.item_id || item.id)) {
-        const prodId = item.productId || item.item_id || item.id
-        void getAvailableBatches(prodId, canonicalWarehouseId(targetWhId)).then((batches) => {
-          setBatchOptions((prev) => ({ ...prev, [idx]: batches }))
-          if (autoBatch && autoBatch !== "N/A" && Array.isArray(batches)) {
-            const matched = batches.find((b) => b.batch_id === item.batch_id) || batches.find((b) => b.batch_no === autoBatch)
-            if (matched) {
-              setItems((prev) => {
-                if (prev[idx]?.item_id !== prodId || prev[idx]?.batch_no !== autoBatch ||
-                  prev[idx]?.batch_id !== (item.batch_id || autoBatch)) return prev
-                const copy = [...prev]
-                copy[idx] = {
-                  ...copy[idx],
-                  batch_id: matched.batch_id || matched.id || autoBatch,
-                  batch_no: matched.batch_no || autoBatch,
-                  available_quantity: matched.available_quantity ?? copy[idx].available_quantity,
-                }
-                return copy
-              })
-            }
-          }
-        }).catch(() => {})
-      }
+
     })
 
     const finalItems = newItems.length > 0 ? newItems : [blankItem(targetIsWh1 ? "Quintal" : "Box")]
@@ -1225,44 +1242,18 @@ export default function SalesIssued() {
 
       if (Array.isArray(preselectedSo.items) && preselectedSo.items.length > 0) {
         setItems(
-          preselectedSo.items.map((i: any, idx: number) => {
+          preselectedSo.items.map((i: any) => {
             const prod = allProducts.find((p) => p.id === (i.productId || i.item_id || i.id))
             const autoBatch = targetIsWh1 
               ? "N/A" 
-              : (i.batch_no || i.batch || prod?.batches?.[0]?.batchNo || prod?.batch || "")
-            const availQty = prod?.quantity || i.available_quantity || 1000
-
-            if (!targetIsWh1 && (i.productId || i.item_id || i.id)) {
-              const prodId = i.productId || i.item_id || i.id
-              void getAvailableBatches(prodId, canonicalWarehouseId(targetWhId)).then((batches) => {
-                setBatchOptions((prev) => ({ ...prev, [idx]: batches }))
-                if (autoBatch && autoBatch !== "N/A" && Array.isArray(batches)) {
-                  const matched = batches.find((b) => b.batch_id === i.batch_id) || batches.find((b) => b.batch_no === autoBatch)
-                  if (matched) {
-                    setItems((prev) => {
-                      if (prev[idx]?.item_id !== prodId || prev[idx]?.batch_no !== autoBatch ||
-                        prev[idx]?.batch_id !== (i.batch_id || autoBatch)) return prev
-                      const copy = [...prev]
-                      copy[idx] = {
-                        ...copy[idx],
-                        batch_id: matched.batch_id || matched.id || autoBatch,
-                        batch_no: matched.batch_no || autoBatch,
-                        available_quantity: matched.available_quantity ?? copy[idx].available_quantity,
-                      }
-                      return copy
-                    })
-                  }
-                }
-              }).catch(() => {})
-            }
-
+              : (i.batch_no || i.batch || "")
             return {
               item_id: i.productId || i.item_id || i.id,
               item_name: i.name || i.item_name || prod?.name || "Contract Item",
               batch_id: i.batch_id || autoBatch,
               batch_no: autoBatch,
               packaging_unit: i.unit || i.packaging_unit || (targetIsWh1 ? "Quintal" : "Box"),
-              available_quantity: availQty,
+              available_quantity: 0,
               quantity: i.qty || i.quantity || 1,
               unit_price: i.unitPrice || i.unit_price || 0,
               amount: (i.qty || i.quantity || 1) * (i.unitPrice || i.unit_price || 0),
@@ -1633,8 +1624,7 @@ export default function SalesIssued() {
 
   // Open Record Installment Modal for Credit issue
   const openRecordPayment = (issue: SalesIssue) => {
-    const paymentsForIssue = financeStore.getPaymentsForSalesIssue(issue.id)
-    const paidVal = paymentsForIssue.reduce((s, p) => s + p.amount, 0) || Number(issue.amount_paid || 0)
+    const paidVal = Number(issue.amount_paid || 0)
     const totalVal = getIssueNetCollectible(issue)
     const dueVal = Number(Math.max(0, totalVal - paidVal).toFixed(2))
 
@@ -1700,8 +1690,14 @@ export default function SalesIssued() {
       return
     }
 
-    const paymentsForIssue = financeStore.getPaymentsForSalesIssue(payingIssue.id)
-    const alreadyPaid = paymentsForIssue.reduce((s, p) => s + p.amount, 0) || Number(payingIssue.amount_paid || 0)
+    setIsSubmittingPayment(true)
+    const latestIssue = await getSalesIssue(payingIssue.id).catch(() => null)
+    setIsSubmittingPayment(false)
+    if (!latestIssue) {
+      showToast("Payment balance unavailable", "warning", "Reload the Sales Issue before recording a payment.")
+      return
+    }
+    const alreadyPaid = Number(latestIssue.amount_paid || 0)
     const totalVal = getIssueNetCollectible(payingIssue)
     const currentDue = Number(Math.max(0, totalVal - alreadyPaid).toFixed(2))
 
@@ -1757,7 +1753,7 @@ export default function SalesIssued() {
       const resolvedSoId = (payingIssue as any).sales_order_id || (payingIssue.reference_no?.startsWith("SO-") ? payingIssue.reference_no : undefined)
 
       // Record payment with auto balanced double entry
-      financeStore.recordPayment({
+      const { persisted } = financeStore.recordPayment({
         linked_invoice_id: `INV-SI-${payingIssue.id}`,
         sales_issue_id: payingIssue.id,
         sales_order_id: resolvedSoId,
@@ -1775,6 +1771,7 @@ export default function SalesIssued() {
         notes: payNotes,
         direction: "Received",
       })
+      await persisted
 
       const newPaid = Number((alreadyPaid + numAmount).toFixed(2))
       const newDue = Number(Math.max(0, totalVal - newPaid).toFixed(2))
@@ -1820,7 +1817,7 @@ export default function SalesIssued() {
     }
   }
 
-  const updateItem = async (index: number, patch: Partial<SalesIssueItem>) => {
+  const updateItem = (index: number, patch: Partial<SalesIssueItem>) => {
     const next = [...items]
     const current = next[index]
     const updated = { ...current, ...patch }
@@ -1832,21 +1829,9 @@ export default function SalesIssued() {
       if (defaultSellingPrice > 0) {
         updated.unit_price = defaultSellingPrice
       }
-      if (targetIsWh1) {
-        updated.batch_no = "N/A"
-        updated.batch_id = "N/A"
-      } else {
-        const activeBatch = prod?.batches?.[0]?.batchNo || prod?.batch || ""
-        updated.batch_no = activeBatch
-        updated.batch_id = activeBatch
-        updated.available_quantity = prod?.quantity || 1000
-        try {
-          const batches = await getAvailableBatches(patch.item_id, canonicalWarehouseId(warehouseId))
-          setBatchOptions((prev) => ({ ...prev, [index]: batches }))
-        } catch {
-          setBatchOptions((prev) => ({ ...prev, [index]: [] }))
-        }
-      }
+      updated.batch_no = targetIsWh1 ? "N/A" : ""
+      updated.batch_id = updated.batch_no
+      updated.available_quantity = 0
     }
     const qty = Number(updated.quantity || 0)
     const unitPrice = Number(updated.unit_price || 0)
@@ -2214,14 +2199,31 @@ export default function SalesIssued() {
             amount: psFeeResult.totalFee,
           },
         ]
-      : items.filter((item) => item.item_id && item.quantity > 0)
+      : items.filter((item) => item.item_id && item.quantity > 0).map((item) => ({ ...item }))
 
     if (validItems.length === 0 && !isProcessingService) {
       errors.items = "At least one item with a valid product and quantity > 0 is required."
-    } else if (!isWh1Active && !isProcessingService) {
-      const hasMissingBatch = validItems.some((item) => !item.batch_no || item.batch_no === "N/A")
-      if (hasMissingBatch) {
-        errors.items = "Batch selection is required for all veterinary/pharma line items."
+    } else if (!isWh1Active && !isProcessingService && !postedIssue) {
+      const requested = new Map<string, number>()
+      for (const item of validItems) {
+        if (!availableLots?.[item.item_id]) {
+          errors.items = availableLots ? `Could not load stock for ${item.item_name}. Reopen the issue and try again.` : "Batch availability is still loading."
+          break
+        }
+        const lot = selectedLot(item)
+        if (!lot) {
+          errors.items = `Select an exact batch for ${item.item_name}.`
+          break
+        }
+        const units = (requested.get(lot.batch_id) || 0) + Math.round(item.quantity * 100)
+        if (units > Math.round(lot.available_quantity * 100)) {
+          errors.items = `${item.item_name}, batch ${lot.batch_no} has ${lot.available_quantity} available. The issue requests ${units / 100}. Enter a separate line for another lot.`
+          break
+        }
+        requested.set(lot.batch_id, units)
+        item.batch_id = lot.batch_id
+        item.batch_no = lot.batch_no
+        item.available_quantity = lot.available_quantity
       }
     }
 
@@ -2627,15 +2629,13 @@ export default function SalesIssued() {
                       (row.fs_no && (inv.fs_no === row.fs_no || inv.invoice_number?.includes(row.fs_no))) ||
                       (row.reference_no && (inv.sales_order_id === row.reference_no || inv.invoice_number?.includes(row.reference_no)))
                   )
-                  const paymentsForIssue = financeStore.getPaymentsForSalesIssue(row.id, row.fs_no, row.reference_no)
                   const totalAmt = getIssueNetCollectible(row) || Number(matchingInvoice?.net_receivable ?? matchingInvoice?.total ?? 0)
                   const grossAmt = Number(row.total_amount || matchingInvoice?.total || totalAmt)
                   const rowWhtAmt = Number(row.wht_amount || 0)
-                  const paidFromPayments = paymentsForIssue.reduce((s, p) => s + Number(p.amount || 0), 0)
-                  const paidAmt = isCash ? totalAmt : Math.max(Number(row.amount_paid || 0), Number(matchingInvoice?.amount_paid || 0), paidFromPayments)
+                  const paidAmt = isCash ? totalAmt : Number(row.amount_paid || 0)
                   const dueAmt = isCash ? 0 : Number(Math.max(0, totalAmt - paidAmt).toFixed(2))
                   const pct = totalAmt > 0 ? Math.min(100, Math.round((paidAmt / totalAmt) * 100)) : (isCash ? 100 : 0)
-                  const isFullySettled = isCash || (totalAmt > 0 && dueAmt <= 0.01 && paidAmt > 0) || row.settlement_status === "Fully Settled" || row.payment_status === "Paid" || matchingInvoice?.status === "Paid" || matchingInvoice?.settlement_status === "Fully Settled"
+                  const isFullySettled = isCash || (totalAmt > 0 && dueAmt === 0 && paidAmt > 0)
 
                   return (
                     <tr key={row.id} className="border-b border-zinc-150/40 hover:bg-zinc-50/60 transition-colors text-xs">
@@ -2868,9 +2868,9 @@ export default function SalesIssued() {
               {/* FINANCIAL SUMMARY & SETTLEMENT KPI CARD FOR EDITING (CREDIT ONLY) */}
               {editing && (editing.payment_type || "Cash") === "Credit" && (
                 (() => {
-                  const issuePayments = financeStore.getPaymentsForSalesIssue(editing.id)
+                  const issuePayments = financeStore.getPaymentsForSalesIssue(editing.id, editing.fs_no)
                   const totalAmt = getIssueNetCollectible(editing)
-                  const paidAmt = issuePayments.reduce((s, p) => s + p.amount, 0) || Number(editing.amount_paid || 0)
+                  const paidAmt = Number(editing.amount_paid || 0)
                   const dueAmt = Number(Math.max(0, totalAmt - paidAmt).toFixed(2))
                   const pct = totalAmt > 0 ? Math.min(100, Math.round((paidAmt / totalAmt) * 100)) : 0
                   const isCredit = true
@@ -2884,9 +2884,9 @@ export default function SalesIssued() {
                             Terms: <span className={isCredit ? "text-zinc-900" : "text-emerald-700"}>{editing.payment_type}</span>
                             {isCredit && (
                               <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                                dueAmt <= 0 ? "bg-emerald-100 text-emerald-800" : paidAmt > 0 ? "bg-amber-100 text-amber-800" : "bg-rose-100 text-rose-800"
+                                dueAmt === 0 && paidAmt > 0 ? "bg-emerald-100 text-emerald-800" : paidAmt > 0 ? "bg-amber-100 text-amber-800" : "bg-rose-100 text-rose-800"
                               }`}>
-                                {dueAmt <= 0 ? "Fully Settled (100%)" : paidAmt > 0 ? `Ongoing (${pct}%)` : "Unpaid (0%)"}
+                                {dueAmt === 0 && paidAmt > 0 ? "Fully Settled (100%)" : paidAmt > 0 ? `Ongoing (${pct}%)` : "Unpaid (0%)"}
                               </span>
                             )}
                           </h4>
@@ -3952,7 +3952,7 @@ export default function SalesIssued() {
                                 onChange={(e) => { 
                                   const product = selectableProducts.find((p) => p.id === e.target.value); 
                                   const isWh1 = isWH1(warehouseId);
-                                  const autoBatch = isWh1 ? "N/A" : (product?.batches?.[0]?.batchNo || product?.batch || "");
+                                  const autoBatch = isWh1 ? "N/A" : "";
                                   const defaultSellingPrice = Number(product?.sellingPrice || 0) > 0 ? Number(product?.sellingPrice) : Number(product?.unitCost || 0);
                                   void updateItem(index, { 
                                     item_id: e.target.value, 
@@ -3961,7 +3961,7 @@ export default function SalesIssued() {
                                     unit_price: defaultSellingPrice, 
                                     batch_id: autoBatch, 
                                     batch_no: autoBatch, 
-                                    available_quantity: product?.quantity || 0 
+                                    available_quantity: 0
                                   }) 
                                 }} 
                                 className="h-10 w-full rounded-xl border border-zinc-200 bg-white px-2 text-xs font-bold disabled:cursor-not-allowed disabled:bg-zinc-100"
@@ -3992,38 +3992,30 @@ export default function SalesIssued() {
                                 </div>
                               ) : (
                                 <select
-                                  value={item.batch_id || item.batch_no}
+                                  value={selectedLot(item)?.batch_id || ""}
+                                  disabled={!availableLots?.[item.item_id]}
                                   onChange={(e) => {
-                                    const rawOpts = batchOptions[index] || []
-                                    const val = e.target.value
-                                    const batch = rawOpts.find((b) => (b.batch_id && b.batch_id === val) || b.batch_no === val)
-                                    void updateItem(index, {
-                                      batch_no: batch?.batch_no || val,
-                                      batch_id: batch?.batch_id || batch?.id || val,
-                                      packaging_unit: batch?.packaging_unit || item.packaging_unit,
-                                      available_quantity: batch?.available_quantity || item.available_quantity || 1000,
-                                      unit_price: Number(item.unit_price) > 0 ? item.unit_price : (batch?.unit_price ?? item.unit_price),
+                                    const lot = availableLots?.[item.item_id]?.find((batch) => batch.batch_id === e.target.value)
+                                    updateItem(index, {
+                                      batch_no: lot?.batch_no || "",
+                                      batch_id: lot?.batch_id || "",
+                                      packaging_unit: lot?.packaging_unit || item.packaging_unit,
+                                      available_quantity: lot?.available_quantity ?? 0,
+                                      unit_price: Number(item.unit_price) > 0 ? item.unit_price : (lot?.unit_price ?? item.unit_price),
                                     })
                                   }}
-                                  className={`h-10 w-full rounded-xl text-xs font-bold ${
-                                    issueFormErrors.items && (!item.batch_no || item.batch_no === "N/A") 
-                                      ? "border border-rose-400 bg-rose-50" 
-                                      : "border border-zinc-200 bg-white"
-                                  } px-2`}
+                                  className="h-10 w-full rounded-xl border border-zinc-200 bg-white px-2 text-xs font-bold disabled:bg-zinc-100"
                                 >
-                                  <option value="">Select batch</option>
-                                  {(() => {
-                                    const opts = batchOptions[index] || []
-                                    const hasSelected = opts.some((b) => (b.batch_id && b.batch_id === item.batch_id) || b.batch_no === item.batch_no)
-                                    const displayOpts = item.batch_no && !hasSelected && item.batch_no !== "N/A"
-                                      ? [{ batch_id: item.batch_id || item.batch_no, batch_no: item.batch_no, available_quantity: item.available_quantity || 1000, unit_price: item.unit_price, packaging_unit: item.packaging_unit }, ...opts]
-                                      : opts
-                                    return displayOpts.map((b) => (
-                                      <option key={b.batch_id || b.batch_no} value={b.batch_id || b.batch_no}>
-                                        {b.batch_no} {b.available_quantity ? `(${b.available_quantity} avail)` : ""}
-                                      </option>
-                                    ))
-                                  })()}
+                                  <option value="">
+                                    {!item.item_id ? "Select item first" : availableLots?.[item.item_id] ? "Select batch" : availableLots ? "Stock unavailable" : "Loading batches…"}
+                                  </option>
+                                  {(availableLots?.[item.item_id] || []).map((lot, _, lots) => (
+                                    <option key={lot.batch_id} value={lot.batch_id} disabled={lot.available_quantity <= 0}>
+                                      {lot.batch_no} ({lot.available_quantity} available)
+                                      {lot.expiry_date ? ` · Exp. ${formatDate(lot.expiry_date)}` : ""}
+                                      {lots.some((other) => other.batch_id !== lot.batch_id && other.batch_no === lot.batch_no) ? ` · Lot ${lot.batch_id}` : ""}
+                                    </option>
+                                  ))}
                                 </select>
                               )}
                             </label>
@@ -4291,9 +4283,8 @@ export default function SalesIssued() {
 
               {/* Financial State KPI Header */}
               {(() => {
-                const paymentsForIssue = financeStore.getPaymentsForSalesIssue(payingIssue.id)
                 const totalAmt = getIssueNetCollectible(payingIssue)
-                const paidAmt = paymentsForIssue.reduce((s, p) => s + p.amount, 0) || Number(payingIssue.amount_paid || 0)
+                const paidAmt = Number(payingIssue.amount_paid || 0)
                 const dueAmt = Number(Math.max(0, totalAmt - paidAmt).toFixed(2))
                 const currentInputAmt = parseFloat(payAmount) || 0
                 const newRemaining = Number(Math.max(0, dueAmt - currentInputAmt).toFixed(2))

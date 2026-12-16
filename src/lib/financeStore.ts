@@ -1162,18 +1162,11 @@ class FinanceStore {
 
             const existingInvIdx = this.invoices.findIndex(isMatchingInvoice)
 
-            const paymentsForThisIssue = this.payments.filter((p) => {
-              const matchIssueId = p.sales_issue_id && (p.sales_issue_id === si.id || p.sales_issue_id === si.fs_no)
-              const matchLinkedInv = p.linked_invoice_id && (p.linked_invoice_id === invId || (existingInvIdx >= 0 && p.linked_invoice_id === this.invoices[existingInvIdx]?.id))
-              const matchFsNo = si.fs_no && (p.reference?.includes(si.fs_no) || p.linked_invoice_id?.includes(si.fs_no))
-              const matchRefNo = si.reference_no && (p.reference?.includes(si.reference_no) || p.sales_order_id === si.reference_no || p.linked_invoice_id?.includes(si.reference_no))
-              const matchSoId = linkedSoId && (p.sales_order_id === linkedSoId || p.linked_invoice_id?.includes(linkedSoId))
-              return Boolean(matchIssueId || matchLinkedInv || matchFsNo || matchRefNo || matchSoId)
-            })
-            const totalPaidFromPayments = paymentsForThisIssue.reduce((s, p) => s + Number(p.amount || 0), 0)
-            const actualAmountPaid = isCash ? netReceivableDue : Math.max(Number(si.amount_paid || 0), totalPaidFromPayments)
-            const actualBalanceDue = isCash ? 0 : Math.max(0, netReceivableDue - actualAmountPaid)
-            const isFullyPaid = netReceivableDue > 0 && actualBalanceDue <= 0 && (isCash || actualAmountPaid > 0)
+            const paymentsForThisIssue = this.getPaymentsForSalesIssue(si.id, si.fs_no)
+            const received = paymentsForThisIssue.reduce((sum, payment) => sum + Number(payment.amount || 0), 0)
+            const actualAmountPaid = isCash ? netReceivableDue : Math.round(Math.max(0, received) * 100) / 100
+            const actualBalanceDue = isCash ? 0 : Math.round(Math.max(0, netReceivableDue - actualAmountPaid) * 100) / 100
+            const isFullyPaid = netReceivableDue > 0 && actualBalanceDue === 0 && (isCash || actualAmountPaid > 0)
             const actualStatus: Invoice["status"] = isFullyPaid ? "Paid" : (actualAmountPaid > 0 ? "Partially Paid" : "Sent")
             const actualSettlement: Invoice["settlement_status"] = isFullyPaid ? "Fully Settled" : (actualAmountPaid > 0 ? "Ongoing" : "Unpaid")
 
@@ -4641,23 +4634,18 @@ class FinanceStore {
     })
   }
 
-  public getPaymentsForSalesIssue(salesIssueId: string, fsNo?: string, referenceNo?: string): Payment[] {
-    if (!salesIssueId && !fsNo && !referenceNo) return []
-    const cleanId = (salesIssueId || "").trim()
-    const cleanFs = (fsNo || "").trim()
-    const cleanRef = (referenceNo || "").trim()
+  public getPaymentsForSalesIssue(salesIssueId: string, fsNo?: string): Payment[] {
+    const key = (id?: string | null) => (id || "").trim().toLowerCase()
+    const issueIds = new Set([key(salesIssueId), key(fsNo)].filter(Boolean))
+    if (!issueIds.size) return []
+    const invoiceIds = new Set(this.invoices
+      .filter((invoice) => issueIds.has(key(invoice.sales_issue_id)))
+      .map((invoice) => key(invoice.id)))
 
-    return this.payments.filter((p) => {
-      if (cleanId && (p.sales_issue_id === cleanId || p.linked_invoice_id === cleanId || p.linked_invoice_id === `INV-SI-${cleanId}` || p.linked_invoice_id === `INV-${cleanId}` || p.reference?.includes(cleanId))) {
-        return true
-      }
-      if (cleanFs && (p.sales_issue_id === cleanFs || p.linked_invoice_id?.includes(cleanFs) || p.reference?.includes(cleanFs))) {
-        return true
-      }
-      if (cleanRef && (p.sales_order_id === cleanRef || p.linked_invoice_id?.includes(cleanRef) || p.reference?.includes(cleanRef))) {
-        return true
-      }
-      return false
+    return this.payments.filter((payment) => {
+      if (payment.direction !== "Received") return false
+      const issueId = key(payment.sales_issue_id)
+      return issueId ? issueIds.has(issueId) : invoiceIds.has(key(payment.linked_invoice_id))
     })
   }
 
@@ -4806,7 +4794,7 @@ class FinanceStore {
     payment_advice_filename?: string
     notes?: string
     direction?: "Received" | "Made"
-  }): { payment: Payment; invoice?: Invoice } {
+  }): { payment: Payment; invoice?: Invoice; persisted: Promise<unknown> } {
     const payId = `PAY-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
     const isAP = paymentData.direction === "Made" || Boolean(paymentData.purchase_order_id) || Boolean(paymentData.supplier_name)
     const existingForInvoice = paymentData.linked_invoice_id
@@ -5054,12 +5042,15 @@ class FinanceStore {
       }
     }
 
-    void createResource("payments", newPayment).catch((err) => console.warn("Notice: persist payment:", err))
-    if (updatedInv) {
-      void updateResource("invoices", updatedInv.id, updatedInv).catch((err) => console.warn("Notice: update invoice:", err))
-    }
+    const persisted = createResource("payments", newPayment).then(async (payment) => {
+      if (updatedInv) {
+        await updateResource("invoices", updatedInv.id, updatedInv).catch((err) => console.warn("Notice: update invoice:", err))
+      }
+      return payment
+    })
+    void persisted.catch((err) => console.warn("Notice: persist payment:", err))
     this.notify()
-    return { payment: newPayment, invoice: updatedInv }
+    return { payment: newPayment, invoice: updatedInv, persisted }
   }
 
   // --- Expenses Actions ---

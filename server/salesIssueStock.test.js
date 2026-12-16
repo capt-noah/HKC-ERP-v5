@@ -31,8 +31,19 @@ test("rejects insufficient and quarantined stock even when other products have p
 test("legacy printed batch numbers resolve within the product and warehouse only", () => {
   const otherBin = lot("100g-lebu-receipt2", "100G", "WH3", 100)
   assert.deepEqual(selectPharmaIssueLots({
-    ...input, batchId: "ALG26215", batches: [...input.batches, otherBin], quantity: 300,
-  }), [{ batch: chosen, quantity: 255 }, { batch: otherBin, quantity: 45 }])
+    ...input, batchId: "ALG26215",
+  }), [{ batch: chosen, quantity: 120 }])
+  assert.throws(() => selectPharmaIssueLots({
+    ...input, batchId: "ALG26215", batches: [...input.batches, otherBin],
+  }), /Multiple lots share/)
   assert.throws(() => selectPharmaIssueLots({ ...input, batches: [...input.batches, otherBin], quantity: 300 }), /Insufficient stock/)
   assert.equal(salesWarehouseKey("Lebu", [{ id: "local-id", code: "WH3-VET-LEBU", name: "Lebu" }]), "WH3")
+})
+
+test("a selected empty lot cannot draw from another receipt with the same printed number", () => {
+  const empty = lot(chosen.id, chosen.product_id, chosen.warehouse_id, 0)
+  const otherReceipt = lot("other-receipt", chosen.product_id, chosen.warehouse_id, 1000)
+  assert.throws(() => selectPharmaIssueLots({
+    ...input, batches: [empty, otherReceipt],
+  }), /Available: 0, requested: 120/)
 })

@@ -162,17 +162,26 @@ export function selectPharmaIssueLots({ batches, product, warehouse, warehouses,
   const description = `${product.name || product.id}, batch ${batchNo || batchId || "not selected"}, ${warehouse}`
   if (!selected.length) throw new SalesStockConflict(`Select a released batch for ${description}.`)
 
-  // Stock quantities are stored to two decimal places.
-  let remaining = Math.round(quantity * 100)
-  const allocations = []
-  for (const batch of selected) {
-    const deduct = Math.min(remaining, Math.round(Number(batch.quantity || 0) * 100))
-    if (deduct <= 0) continue
-    allocations.push({ batch, quantity: deduct / 100 })
-    remaining -= deduct
+  if (selected.length !== 1) {
+    throw new SalesStockConflict(`Multiple lots share ${description}. Select the exact lot before posting.`)
   }
-  if (remaining > 0) {
-    throw new SalesStockConflict(`Insufficient stock for ${description}. Available: ${(Math.round(quantity * 100) - remaining) / 100}, requested: ${quantity}. Select another lot on a separate issue line if needed.`)
+
+  const [batch] = selected
+  const available = Math.max(0, Number(batch.quantity || 0))
+  if (Math.round(quantity * 100) > Math.round(available * 100)) {
+    throw new SalesStockConflict(`Insufficient stock for ${description}. Available: ${available}, requested: ${quantity}. Select another lot on a separate issue line if needed.`)
   }
-  return allocations
+  return [{ batch, quantity }]
+}
+
+export function creditSettlement(netReceivable, received) {
+  const amount_paid = Math.round(Math.max(0, Number(received) || 0) * 100) / 100
+  const balance_due = Math.round(Math.max(0, netReceivable - amount_paid) * 100) / 100
+  const paid = amount_paid > 0 && balance_due === 0
+  return {
+    amount_paid,
+    balance_due,
+    payment_status: paid ? "Paid" : amount_paid > 0 ? "Partially Paid" : "Unpaid",
+    settlement_status: paid ? "Fully Settled" : amount_paid > 0 ? "Ongoing" : "Unpaid",
+  }
 }
