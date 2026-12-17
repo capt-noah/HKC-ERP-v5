@@ -13,6 +13,11 @@ function supplierName(value) {
     ? "" : name
 }
 
+export function recordedReceiptSupplier(receipt) {
+  if (/^initial stock deposit\b/i.test(String(receipt.notes || "").trim())) return ""
+  return supplierName(receipt.party)
+}
+
 function addToIndex(index, key, value) {
   if (!key) return
   const values = index.get(key) ?? []

@@ -28,16 +28,18 @@ export async function createDeletionRequest({ resource_type, record_id, record_n
     throw err
   }
 
-  // 3. Capture record snapshot for audit compliance
-  let snapshot = null
-  try {
-    const resDef = getResource(normResource)
-    if (resDef) {
-      const [rows] = await pool.query(`SELECT * FROM \`${resDef.table}\` WHERE id = ? LIMIT 1`, [cleanId])
-      if (rows.length > 0) snapshot = rows[0]
-    }
-  } catch (e) {
-    console.warn("[SNAPSHOT CAPTURE WARNING]:", e.message)
+  const resDef = getResource(normResource)
+  if (!resDef) {
+    const err = new Error("Unknown resource for deletion request.")
+    err.status = 404
+    throw err
+  }
+  const [records] = await pool.query(`SELECT * FROM \`${resDef.table}\` WHERE id = ? LIMIT 1`, [cleanId])
+  const snapshot = records[0]
+  if (!snapshot) {
+    const err = new Error("This record is no longer available. Refresh the list before requesting deletion.")
+    err.status = 404
+    throw err
   }
 
   const reqId = `DEL-REQ-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
@@ -65,7 +67,7 @@ export async function createDeletionRequest({ resource_type, record_id, record_n
   // 4. Log to user_activity_logs
   await pool.query(
     `INSERT INTO \`user_activity_logs\` (
-      id, user_id, username, fullname, action, resource, target_id, details, created_at
+      id, user_id, username, fullname, action, resource, entity_id, details, created_at
     ) VALUES (?, ?, ?, ?, 'Deletion Requested', 'deletion_requests', ?, ?, NOW(3))`,
     [
       `LOG-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -152,7 +154,7 @@ export async function approveDeletionRequest(requestId, adminUser) {
   // Log to user_activity_logs
   await pool.query(
     `INSERT INTO \`user_activity_logs\` (
-      id, user_id, username, fullname, action, resource, target_id, details, created_at
+      id, user_id, username, fullname, action, resource, entity_id, details, created_at
     ) VALUES (?, ?, ?, ?, 'Approved Deletion', 'deletion_requests', ?, ?, NOW(3))`,
     [
       `LOG-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -196,7 +198,7 @@ export async function rejectDeletionRequest(requestId, adminUser, rejectionReaso
   // Log to activity logs
   await pool.query(
     `INSERT INTO \`user_activity_logs\` (
-      id, user_id, username, fullname, action, resource, target_id, details, created_at
+      id, user_id, username, fullname, action, resource, entity_id, details, created_at
     ) VALUES (?, ?, ?, ?, 'Rejected Deletion', 'deletion_requests', ?, ?, NOW(3))`,
     [
       `LOG-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,

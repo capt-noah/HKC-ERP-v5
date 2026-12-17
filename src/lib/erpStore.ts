@@ -523,6 +523,9 @@ class ErpStore {
   private _inventoryLoaded = false
   private _salesLoaded = false
   private _inventoryLoading = false
+  private inventoryRequest: Promise<boolean> | null = null
+  private inventoryRevision = 0
+  private sessionRevision = 0
   private _salesLoading = false
 
   constructor() {
@@ -545,6 +548,9 @@ class ErpStore {
   }
 
   public reset(): void {
+    this.sessionRevision++
+    this.inventoryRevision++
+    this.inventoryRequest = null
     this.salesOrders = []
     this.purchaseOrders = []
     this.deliveryNotes = []
@@ -565,11 +571,17 @@ class ErpStore {
    * Scoped loader for Inventory Module (Warehouses, Inventory Products, Transfers, Movements)
    * Optional read-only load of Suppliers & Purchase Orders for stock receiving operations.
    */
-  public async loadInventoryData(force = false): Promise<void> {
-    if (!useAuthStore.getState().token) return
-    if (this._inventoryLoaded && !force) return
-    if (this._inventoryLoading) return
+  public loadInventoryData(force = false): Promise<boolean> {
+    if (!useAuthStore.getState().token) return Promise.resolve(false)
+    if (this.inventoryRequest) return this.inventoryRequest
+    if (this._inventoryLoaded && !force) return Promise.resolve(true)
+    this.inventoryRequest = this.fetchInventoryData(++this.inventoryRevision)
+    return this.inventoryRequest
+  }
 
+  private async fetchInventoryData(revision: number): Promise<boolean> {
+    const userId = useAuthStore.getState().user?.id
+    const isCurrent = () => this.inventoryRevision === revision && useAuthStore.getState().user?.id === userId
     this._inventoryLoading = true
     this.loading = true
     this._loadError = null
@@ -590,18 +602,19 @@ class ErpStore {
         quarantineRecordsDb,
       ] = await Promise.all([
         loadResource<Warehouse>("warehouses"),
-        loadResource<Product>("export_products").catch(() => []),
-        loadResource<Product>("pharma_products").catch(() => []),
-        loadResource<any>("pharma_product_batches").catch(() => []),
+        loadResource<Product>("export_products"),
+        loadResource<Product>("pharma_products"),
+        loadResource<any>("pharma_product_batches"),
         loadResource<PersistedTransfer>("store_transfers"),
         loadResource<StockMovementLog>("stock_movements"),
-        loadResource<any>("export_warehouse_movements").catch(() => []),
+        loadResource<any>("export_warehouse_movements"),
         loadResource<Supplier>("suppliers").catch(() => []),
         loadResource<PurchaseOrder>("purchase_orders").catch(() => []),
         loadResource<any>("store_transfer_items").catch(() => []),
         loadResource<any>("quarantine_records").catch(() => []),
       ])
 
+      if (!isCurrent()) return false
       this.warehouses = withOperatingWarehouses(warehouses)
       registerDynamicWarehouses(this.warehouses)
 
@@ -1027,7 +1040,9 @@ class ErpStore {
 
       this._inventoryLoaded = true
       this._loadError = null
+      return true
     } catch (error) {
+      if (!isCurrent()) return false
       console.error("Failed to load Inventory data from Database.", error)
       const msg = error instanceof Error ? error.message : "Could not connect to the server. Inventory data is unavailable."
       if (/token|expired|jwt/i.test(msg)) {
@@ -1035,10 +1050,14 @@ class ErpStore {
       } else {
         this._loadError = msg
       }
+      return false
     } finally {
-      this._inventoryLoading = false
-      this.loading = this._salesLoading
-      this.listeners.forEach((l) => l())
+      if (this.inventoryRevision === revision) {
+        this.inventoryRequest = null
+        this._inventoryLoading = false
+        this.loading = this._salesLoading
+        this.listeners.forEach((l) => l())
+      }
     }
   }
 
@@ -1050,6 +1069,11 @@ class ErpStore {
     if (this._salesLoaded && !force) return
     if (this._salesLoading) return
 
+    const revision = this.sessionRevision
+    const inventoryRevision = this.inventoryRevision
+    const userId = useAuthStore.getState().user?.id
+    const isCurrent = () => this.sessionRevision === revision && useAuthStore.getState().user?.id === userId
+    const canSeedStock = () => !this._inventoryLoaded && !this._inventoryLoading && this.inventoryRevision === inventoryRevision
     this._salesLoading = true
     this.loading = true
     this._loadError = null
@@ -1080,8 +1104,9 @@ class ErpStore {
         loadResource<any>("stock_movements").catch(() => []),
       ])
 
+      if (!isCurrent()) return
       this.salesIssues = salesIssues || []
-      if (stockMovements && stockMovements.length > 0) {
+      if (canSeedStock() && stockMovements?.length) {
         this.stockMovements = sortNewestFirst(stockMovements)
       }
 
@@ -1157,7 +1182,7 @@ class ErpStore {
         this.warehouses = withOperatingWarehouses(warehouses)
         registerDynamicWarehouses(this.warehouses)
       }
-      if (!this._inventoryLoaded || this.products.length === 0) {
+      if (canSeedStock()) {
         const hydratedExport = (exportProducts || []).map((p: any) => ({
           ...p,
           warehouse: p.warehouse || p.warehouse_id || "WH1",
@@ -1219,6 +1244,7 @@ class ErpStore {
       this._salesLoaded = true
       this._loadError = null
     } catch (error) {
+      if (!isCurrent()) return
       console.error("Failed to load Sales data from Database.", error)
       const msg = error instanceof Error ? error.message : "Could not connect to the server. Sales data is unavailable."
       if (/token|expired|jwt/i.test(msg)) {
@@ -1227,9 +1253,11 @@ class ErpStore {
         this._loadError = msg
       }
     } finally {
-      this._salesLoading = false
-      this.loading = this._inventoryLoading
-      this.listeners.forEach((l) => l())
+      if (this.sessionRevision === revision) {
+        this._salesLoading = false
+        this.loading = this._inventoryLoading
+        this.listeners.forEach((l) => l())
+      }
     }
   }
 
@@ -1255,7 +1283,7 @@ class ErpStore {
       return
     }
 
-    const tasks: Promise<void>[] = []
+    const tasks: Promise<unknown>[] = []
     if (roles.includes("inventory")) {
       tasks.push(this.loadInventoryData(true))
     }
@@ -2466,29 +2494,18 @@ class ErpStore {
     const isExport = product ? isExportWarehouse(product.warehouse, this.warehouses) : false
     const targetTable = isExport ? "export_products" : "pharma_products"
 
-    // The backend deleteProduct transaction atomically cascades deletion of export_warehouse_movements,
-    // pharma_product_batches, quarantine_records, store_transfer_items, and stock_movements.
-    // Deleting resources concurrently from frontend triggers MySQL InnoDB deadlocks and 404s.
     await deleteResource(targetTable, id)
 
-    // Cascade deletion of all inventory intake journal entries & lines from General Ledger & COA
-    try {
-      await financeStore.deleteStockTrackingEntries({
-        productId: id,
-        productName: product?.name,
-        sku: product?.sku,
-        batchNo: product?.batch,
-        isProductDeletion: true,
-      })
-    } catch (finErr) {
-      console.warn("Could not delete stock tracking entries from finance:", finErr)
-    }
+    this.products = this.products.filter((item) => item.id !== id)
+    this.stockMovements = this.stockMovements.filter((movement) => movement.productId !== id)
+    await this.reloadStockAfterDeletion()
+  }
 
-    const nextProducts = this.products.filter((item) => item.id !== id)
-    const nextMovements = this.stockMovements.filter((movement) => movement.productId !== id && movement.productName !== product?.name)
-    this.products = nextProducts
-    this.stockMovements = nextMovements
-    this.listeners.forEach((l) => l())
+  private async reloadStockAfterDeletion() {
+    this.inventoryRequest = null
+    await this.loadInventoryData(true)
+    // The server already committed the deletion. A refresh failure is reported by the inventory loader.
+    void financeStore.loadFromApi(true)
   }
 
   public updateProduct(id: string, partial: Partial<Product>) {
@@ -3036,52 +3053,7 @@ class ErpStore {
   }
 
   public async deleteWH1Entry(productId: string, entryId: string) {
-    const prod = this.products.find((p) => p.id === productId)
-    if (!prod) throw new Error("Product not found")
-
-    const currentEntries = prod.wh1Entries || []
-    const targetEntry = currentEntries.find((e) => e.entryId === entryId || e.id === entryId)
-    const updatedEntries = currentEntries.filter((e) => e.entryId !== entryId && e.id !== entryId)
-    const updatedBinEntries = (prod.binCardEntries || []).filter((b) => b.id !== entryId)
-
-    const nextQty = updatedEntries.reduce((sum, e) => sum + Number(e.quantityRemaining || 0), 0)
-    const nextVal = updatedEntries.reduce((sum, e) => sum + (Number(e.quantityRemaining || 0) * Number(e.unitPrice ?? prod.unitCost ?? 0)), 0)
-    const weightedCost = nextQty > 0 ? Math.round((nextVal / nextQty) * 100) / 100 : Number(prod.unitCost || 0)
-
-    const updatedBreakdown = [{ warehouse: prod.warehouse, qty: nextQty }]
-    const updatedBatches = [{ batchNo: prod.batch || "BATCH-WH1", qty: nextQty, expiry: "", status: "Released" as const }]
-    const nextStatus = nextQty > 0 ? (prod.status === "Out of Stock" ? "In Stock" : prod.status) : "Out of Stock"
-
-    await this.updateProductDetails(productId, {
-      quantity: nextQty,
-      totalQuantity: nextQty + (prod.quantitySold || 0),
-      unitCost: weightedCost,
-      sellingPrice: weightedCost,
-      totalStockValue: nextVal,
-      status: nextStatus,
-      stockBreakdown: updatedBreakdown,
-      batches: updatedBatches,
-      wh1Entries: updatedEntries,
-      binCardEntries: updatedBinEntries,
-    })
-
-    try {
-      await deleteResource("export_warehouse_movements", entryId)
-    } catch (e) {
-      console.warn("Could not delete from export_warehouse_movements:", e)
-    }
-
-    try {
-      await financeStore.deleteStockTrackingEntries({
-        entryId,
-        batchNo: (targetEntry as any)?.batchNo || targetEntry?.voucherNo || undefined,
-        isChild: true,
-      })
-    } catch (finErr) {
-      console.warn("Could not delete stock tracking entries for WH1 entry:", finErr)
-    }
-
-    this.notify()
+    await this.deleteBinCardEntry(productId, entryId)
   }
 
   public async updateWH1DispatchDifference(
@@ -3526,90 +3498,19 @@ class ErpStore {
   }
 
   public async deleteBinCardEntry(productId: string, entryId: string) {
-    const prod = this.products.find((p) => p.id === productId)
-    if (!prod) throw new Error("Product not found")
-
-    const currentEntries = prod.binCardEntries || []
-    const targetEntry = currentEntries.find((e) => e.id === entryId)
-    const rawUpdated = currentEntries.filter((e) => e.id !== entryId)
-
-    const { recalculatedEntries, totalQuantity, latestBatch, latestExpiry } = this.recalculateBinCardLedger(rawUpdated)
-    const nextVal = totalQuantity * Number(prod.unitCost || 0)
-
-    const updatedBreakdown = [{ warehouse: prod.warehouse, qty: totalQuantity }]
-    const packSize = Number(prod.quantityPerPack || 1)
-    const nextCartons = packSize > 0 ? Math.floor(totalQuantity / packSize) : (prod.numberOfCartons || 0)
-    const nextStatus = totalQuantity > 0 ? (prod.status === "Out of Stock" ? "In Stock" : prod.status) : "Out of Stock"
-
-    const isExport = isExportWarehouse(prod.warehouse, this.warehouses)
-    let updatedBatches = [...(prod.batches || [])]
-
-    if (!isExport) {
-      // 1. Stock movements cleanup
-      const matchingMov = this.stockMovements.find((m) => m.id === entryId || m.reference === entryId)
-      if (matchingMov) {
-        deleteResource("stock_movements", matchingMov.id).catch(() => {})
-        this.stockMovements = this.stockMovements.filter((m) => m.id !== matchingMov.id)
-      } else {
-        deleteResource("stock_movements", entryId).catch(() => {})
-        this.stockMovements = this.stockMovements.filter((m) => m.id !== entryId && m.reference !== entryId)
-      }
-
-      // 2. Batches lot synchronization
-      if (rawUpdated.length === 0) {
-        // All child entries deleted: zero out all batches in DB
-        for (const b of (prod.batches || [])) {
-          if (b.id) {
-            updateResource("pharma_product_batches", b.id, { quantity: 0 } as any).catch(() => {})
-          }
+    const product = this.products.find((item) => item.id === productId)
+    if (!product) throw new Error("Product not found")
+    const table = isExportWarehouse(product.warehouse, this.warehouses) ? "export_warehouse_movements" : "stock_movements"
+    await deleteResource(table, entryId)
+    this.products = this.products.map((item) => item.id === productId
+      ? {
+          ...item,
+          binCardEntries: (item.binCardEntries ?? []).filter((entry) => entry.id !== entryId),
+          wh1Entries: item.wh1Entries?.filter((entry) => entry.id !== entryId && entry.entryId !== entryId),
         }
-        updatedBatches = updatedBatches.map((b) => ({ ...b, qty: 0 }))
-      } else if (targetEntry?.batchNo) {
-        // Deduct from the matching batch
-        const qtyReceived = Number(targetEntry.qtyReceived || 0)
-        updatedBatches = updatedBatches.map((b) => {
-          if (b.batchNo === targetEntry.batchNo) {
-            const remaining = Math.max(0, Number(b.qty || 0) - qtyReceived)
-            if (b.id) {
-              if (remaining === 0 && (prod.batches || []).length > 1) {
-                deleteResource("pharma_product_batches", b.id).catch(() => {})
-              } else {
-                updateResource("pharma_product_batches", b.id, { quantity: remaining } as any).catch(() => {})
-              }
-            }
-            return { ...b, qty: remaining }
-          }
-          return b
-        })
-      }
-    } else {
-      deleteResource("export_warehouse_movements", entryId).catch(() => {})
-    }
-
-    try {
-      const matchingBatch = (prod.batches || []).find((b) => b.batchNo === targetEntry?.batchNo)
-      await financeStore.deleteStockTrackingEntries({
-        entryId,
-        batchNo: targetEntry?.batchNo,
-        batchId: matchingBatch?.id,
-        isChild: true,
-      })
-    } catch (finErr) {
-      console.warn("Could not delete stock tracking entries for bin card entry:", finErr)
-    }
-
-    return await this.updateProductDetails(productId, {
-      quantity: totalQuantity,
-      totalQuantity: totalQuantity + (prod.quantitySold || 0),
-      numberOfCartons: nextCartons,
-      totalStockValue: nextVal,
-      status: nextStatus,
-      batch: latestBatch || prod.batch,
-      expiry: latestExpiry || prod.expiry,
-      stockBreakdown: updatedBreakdown,
-      batches: updatedBatches,
-      binCardEntries: recalculatedEntries,
-    })
+      : item)
+    this.stockMovements = this.stockMovements.filter((movement) => movement.id !== entryId)
+    await this.reloadStockAfterDeletion()
   }
 
   // Actions - Quotations

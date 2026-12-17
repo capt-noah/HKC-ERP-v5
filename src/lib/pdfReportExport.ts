@@ -1,10 +1,11 @@
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from "pdf-lib"
 import type {
   DailyReportTransaction,
-  PharmaSupplierReportResponse,
+  DailySalesDay,
+  SupplierStockReport,
   TransactionCategory,
 } from "./dailyReportApi"
-import { dailyReportColumns, reportDate, reportQty, supplierReportColumns, type DailySalesDay } from "./dailySalesReport"
+import { dailySalesColumns, reportDate, reportQty, supplierStockColumns, supplierStockPeriodNote, supplierStockSections } from "./dailySalesReport"
 
 const recordColors = {
   dark: rgb(0.08, 0.09, 0.11),
@@ -313,7 +314,7 @@ function prepareSheetRow(cells: SheetCell[], widths: number[], font: PDFFont, bo
   }
 }
 
-export async function exportDailyReportPdf(days: DailySalesDay[], fileName: string): Promise<void> {
+export async function exportSupplierStockReportPdf(report: SupplierStockReport, fileName: string): Promise<void> {
   const pdfDoc = await PDFDocument.create()
   const font = await pdfDoc.embedFont(StandardFonts.TimesRoman)
   const bold = await pdfDoc.embedFont(StandardFonts.TimesRomanBold)
@@ -321,28 +322,32 @@ export async function exportDailyReportPdf(days: DailySalesDay[], fileName: stri
   const height = 841.89
   const left = 35
   const columns = [34, 230, 85, 69, 107]
-  const header = prepareSheetRow(dailyReportColumns.map((text) => ({ text, align: "center", bold: true })), columns, font, bold, 12)
+  const header = prepareSheetRow(supplierStockColumns.map((text) => ({ text, align: "center", bold: true })), columns, font, bold, 12)
 
-  for (const day of days) {
+  for (const group of report.groups) {
     let page = pdfDoc.addPage([width, height])
     let top = height - 40
-    for (const section of day.sections) {
+    for (const section of supplierStockSections(group.rows)) {
       const title = prepareSheetRow([
-        { text: `Total Summary of Stock - ${section.warehouse} - ${reportDate(day.date)}`, align: "center", bold: true },
+        { text: `Supplier Stock Report - ${group.supplierName}`, align: "center", bold: true },
       ], [525], font, bold, 15)
-      const unit = cleanWinAnsi(`Unit in ${section.unit}`)
-      const headingHeight = title.height + 22 + header.height
+      const unit = prepareSheetRow([
+        { text: `${section.warehouse} | Unit in ${section.unit} | As of ${reportDate(report.asOf)}` },
+      ], [525], font, bold, 10)
+      const note = prepareSheetRow([{ text: supplierStockPeriodNote }], [525], font, bold, 9)
+      const headingHeight = title.height + unit.height + note.height + header.height
       const drawHeading = () => {
         title.draw(page, left, top)
-        page.drawText(unit, { x: left + 525 - font.widthOfTextAtSize(unit, 10), y: top - title.height - 15, font, size: 10, color: ink })
-        header.draw(page, left, top - title.height - 22)
+        unit.draw(page, left, top - title.height)
+        note.draw(page, left, top - title.height - unit.height)
+        header.draw(page, left, top - title.height - unit.height - note.height)
         top -= headingHeight
       }
 
       const lines = section.rows.map((row, index) => prepareSheetRow([
           { text: String(index + 1), align: "right" },
           { text: row.item },
-          { text: reportQty(row.opening), align: "right" },
+          { text: row.opening === null ? "-" : reportQty(row.opening), align: "right" },
           { text: reportQty(row.sold), align: "right", bold: true, color: soldInk },
           { text: row.balance === 0 ? "-" : reportQty(row.balance), align: "right", bold: true },
       ], columns, font, bold, 11))
@@ -367,7 +372,7 @@ export async function exportDailyReportPdf(days: DailySalesDay[], fileName: stri
   downloadPdfBytes(await pdfDoc.save(), fileName)
 }
 
-export async function exportPharmaSupplierReportPdf(report: PharmaSupplierReportResponse, fileName: string): Promise<void> {
+export async function exportDailyReportPdf(days: DailySalesDay[], fileName: string): Promise<void> {
   const pdfDoc = await PDFDocument.create()
   const font = await pdfDoc.embedFont(StandardFonts.Helvetica)
   const bold = await pdfDoc.embedFont(StandardFonts.HelveticaBold)
@@ -376,10 +381,10 @@ export async function exportPharmaSupplierReportPdf(report: PharmaSupplierReport
   const left = 26
   const columns = [66, 100, 56, 46, 46, 64, 70, 70, 105, 67, 99]
   const tableWidth = columns.reduce((sum, col) => sum + col, 0)
-  const header = prepareSheetRow(supplierReportColumns.map((text) => ({ text, bold: true })), columns, font, bold, 8)
+  const header = prepareSheetRow(dailySalesColumns.map((text) => ({ text, bold: true })), columns, font, bold, 8)
   const addPage = () => {
     const page = pdfDoc.addPage([width, height])
-    page.drawText("Supplier Report", { x: left, y: height - 36, font: bold, size: 16, color: ink })
+    page.drawText("Daily Report", { x: left, y: height - 36, font: bold, size: 16, color: ink })
     header.draw(page, left, height - 47, peach)
     return { page, top: height - 47 - header.height }
   }
@@ -396,13 +401,13 @@ export async function exportPharmaSupplierReportPdf(report: PharmaSupplierReport
   }
 
   let position = addPage()
-  for (const group of report.groups) {
-    const banner = prepareSheetRow([{ text: group.supplierName.toUpperCase(), bold: true }], [tableWidth], font, bold, 8)
-    const subtotal = totalsRow("Subtotal", group.totalCartons, group.totalAmount, group.totalPaid)
-    const lines = group.rows.map((row) => prepareSheetRow([
+  for (const day of days) {
+    const banner = prepareSheetRow([{ text: reportDate(day.date), bold: true }], [tableWidth], font, bold, 8)
+    const subtotal = totalsRow("Subtotal", day.totalCartons, day.totalAmount, day.totalPaid)
+    const lines = day.rows.map((row) => prepareSheetRow([
       { text: reportDate(row.date) },
       { text: row.itemName, bold: true },
-      { text: formatMoney(row.qty), align: "right" },
+      { text: reportQty(row.qty), align: "right" },
       { text: row.uom },
       { text: row.cartons > 0 ? `${reportQty(row.cartons)} Cart` : "-", align: "right" },
       { text: formatMoney(row.unitPrice), align: "right" },
@@ -430,7 +435,11 @@ export async function exportPharmaSupplierReportPdf(report: PharmaSupplierReport
     position.top -= subtotal.height
   }
 
-  const grand = report.grandTotals
+  const grand = days.reduce((totals, day) => ({
+    totalCartons: totals.totalCartons + day.totalCartons,
+    totalAmount: totals.totalAmount + day.totalAmount,
+    totalPaid: totals.totalPaid + day.totalPaid,
+  }), { totalCartons: 0, totalAmount: 0, totalPaid: 0 })
   const total = totalsRow("Grand Total", grand.totalCartons, grand.totalAmount, grand.totalPaid)
   if (position.top - total.height < 26) position = addPage()
   total.draw(position.page, left, position.top, totalPink)

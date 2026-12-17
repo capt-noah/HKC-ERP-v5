@@ -1,3 +1,4 @@
+import { deleteIntakeJournals, sameStockWarehouse, syncPharmaStockAfterDeletion } from "./inventoryDeletion.js"
 import { pool } from "../../db/client.js"
 import { withTransaction } from "../../db/transactionHelper.js"
 import { getTableColumns, normalizeBodyToDbColumns, sanitizeSqlValue, unwrapRow } from "../../db/dbUtils.js"
@@ -177,79 +178,41 @@ export async function updateBatch(id, updates = {}) {
 export async function deleteBatch(id) {
   const cleanId = String(id).trim()
 
-  // Guardrail: Prohibit deletion if batch has been sold/issued
-  const eligibility = await checkBatchDeletable(cleanId)
-  if (!eligibility.canDelete) {
-    return {
-      status: 403,
-      body: { error: eligibility.reason, isPermanentlyBlocked: true },
-    }
-  }
-
   return await withTransaction(async (conn) => {
-    // 1. Fetch batch details before deletion
-    const [bRows] = await conn.query("SELECT * FROM `pharma_product_batches` WHERE id = ?", [cleanId])
-    if (bRows.length === 0) {
-      return { status: 404, body: { error: `Batch '${cleanId}' not found.` } }
-    }
-    const batch = bRows[0]
-    const prodId = batch.product_id
-    const batchNo = batch.batch_no
+    const [target] = await conn.query("SELECT product_id FROM pharma_product_batches WHERE id = ?", [cleanId])
+    if (!target.length) return { status: 404, body: { error: `Batch '${cleanId}' was not found.` } }
+    const [products] = await conn.query("SELECT * FROM pharma_products WHERE id = ? FOR UPDATE", [target[0].product_id])
+    const [batches] = await conn.query("SELECT * FROM pharma_product_batches WHERE product_id = ? FOR UPDATE", [target[0].product_id])
+    const batch = batches.find((entry) => entry.id === cleanId)
+    if (!batch) return { status: 404, body: { error: `Batch '${cleanId}' was not found.` } }
 
-    // 2. Delete the batch record
-    await conn.query("DELETE FROM `pharma_product_batches` WHERE id = ?", [cleanId])
-
-    // 3. Atomically delete linked stock movements
-    await conn.query(
-      "DELETE FROM `stock_movements` WHERE product_id = ? AND (batch_no = ? OR id = ? OR reference_id = ?)",
-      [prodId, batchNo, cleanId, cleanId]
-    )
-
-    // 4. Atomically delete linked journal entries and journal entry lines
-    const [jes] = await conn.query(
-      `SELECT id FROM \`journal_entries\` 
-       WHERE source_id IN (?, ?, ?) 
-          OR id IN (?, ?) 
-          OR id LIKE ? 
-          OR (
-            (source_type IN ('Inventory', 'Inventory Intake', 'Stock Intake') OR id LIKE 'JE-INTAKE-%') 
-            AND description LIKE ?
-          )`,
-      [cleanId, batchNo, `STK-IN-${batchNo}`, cleanId, `JE-INTAKE-${cleanId}`, `%${cleanId}%`, `%${batchNo}%`]
-    )
-    for (const j of jes) {
-      await conn.query("DELETE FROM `journal_entries` WHERE id = ?", [j.id])
+    const eligibility = await checkBatchDeletable(cleanId, conn)
+    if (!eligibility.canDelete) {
+      return { status: 403, body: { error: eligibility.reason, isPermanentlyBlocked: true } }
     }
 
-    // 5. Recalculate remaining active batches and update parent pharma_products
-    const [remBatches] = await conn.query(
-      "SELECT * FROM `pharma_product_batches` WHERE product_id = ? AND (qa_status != 'Quarantined' OR qa_status IS NULL)",
-      [prodId]
-    )
-    const newQty = remBatches.reduce((s, b) => s + Number(b.quantity || 0), 0)
-    const newStockVal = remBatches.reduce((s, b) => s + (Number(b.quantity || 0) * Number(b.unit_cost || 0)), 0)
-
-    const [pRows] = await conn.query("SELECT * FROM `pharma_products` WHERE id = ?", [prodId])
-    if (pRows.length > 0) {
-      const prod = pRows[0]
-      const packSize = Number(prod.quantity_per_pack || 1)
-      const updatedCartons = packSize > 0 ? Math.floor(newQty / packSize) : (prod.number_of_cartons || 0)
-      const nextStatus = newQty === 0 ? "Out of Stock" : newQty < 20 ? "Low Stock" : "In Stock"
-
-      await conn.query(
-        "UPDATE `pharma_products` SET quantity = ?, number_of_cartons = ?, total_stock_value = ?, status = ?, updated_at = NOW(3) WHERE id = ?",
-        [newQty, updatedCartons, newStockVal, nextStatus, prodId]
-      )
+    const product = products[0]
+    const warehouse = batch.warehouse_id || product?.warehouse_id
+    const sameLot = (entry) => sameStockWarehouse(entry.warehouse_id || product?.warehouse_id, warehouse)
+      && String(entry.batch_no || "").toLowerCase() === String(batch.batch_no || "").toLowerCase()
+    const [movements] = await conn.query(`
+      SELECT id, source_batch_id, warehouse_id, batch_no, movement_type FROM stock_movements
+      WHERE product_id = ? AND (source_batch_id = ? OR (NULLIF(source_batch_id, '') IS NULL AND batch_no = ?))
+      FOR UPDATE
+    `, [batch.product_id, cleanId, batch.batch_no])
+    const legacyMovements = movements.filter((movement) => !movement.source_batch_id && sameLot(movement))
+    if (legacyMovements.length && batches.filter(sameLot).length > 1) {
+      return { status: 409, body: { error: "Multiple batches share this lot number in the same warehouse. Resolve the movement links before deleting." } }
     }
-
-    return {
-      status: 200,
-      body: {
-        success: true,
-        message: `Batch '${cleanId}' and linked movement & journal entries deleted atomically. Parent stock updated.`,
-        deletedJournalEntries: jes.length,
-      },
+    const linked = [...movements.filter((movement) => movement.source_batch_id === cleanId), ...legacyMovements]
+    if (linked.some((movement) => /TRANSFER|QUARANTINE|RELEASE/i.test(movement.movement_type))) {
+      return { status: 403, body: { error: "Resolve linked transfers or quarantine records before deleting this batch." } }
     }
+    if (linked.length) await conn.query("DELETE FROM stock_movements WHERE id IN (?)", [linked.map((movement) => movement.id)])
+    await conn.query("DELETE FROM pharma_product_batches WHERE id = ?", [cleanId])
+    const deletedJournalEntries = await deleteIntakeJournals(conn, [cleanId, ...linked.map((movement) => movement.id)])
+    if (product) await syncPharmaStockAfterDeletion(conn, product)
+    return { status: 200, body: { success: true, deletedJournalEntries } }
   })
 }
 

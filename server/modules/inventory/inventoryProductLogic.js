@@ -3,6 +3,7 @@ import { withTransaction } from "../../db/transactionHelper.js"
 import { getTableColumns, normalizeBodyToDbColumns, sanitizeSqlValue, unwrapRow } from "../../db/dbUtils.js"
 import { getLocalDateString } from "../../utils/dateUtils.js"
 import { isExportWarehouse } from "../../utils/warehouseUtils.js"
+import { deleteIntakeJournals } from "./inventoryDeletion.js"
 import { checkProductDeletable } from "../governance/deletionGuardrails.js"
 
 export async function listProducts(query = {}) {
@@ -573,129 +574,39 @@ export async function updateProduct(id, updates = {}) {
 
 export async function deleteProduct(id) {
   const cleanId = String(id).trim()
-
-  // Guardrail: Prohibit deletion if product has any sales transactions
-  const eligibility = await checkProductDeletable(cleanId)
-  if (!eligibility.canDelete) {
-    return {
-      status: 403,
-      body: { error: eligibility.reason, isPermanentlyBlocked: true },
-    }
-  }
-
   return await withTransaction(async (conn) => {
-    // 0. Query product info & batch IDs to cascade accounting cleanup
-    const [pRows] = await conn.query("SELECT id, name, sku FROM pharma_products WHERE id = ?", [cleanId])
-    const [expRows] = await conn.query("SELECT id, name, sku FROM export_products WHERE id = ?", [cleanId])
-    const product = pRows[0] || expRows[0]
-
-    const [bRows] = await conn.query("SELECT id, batch_no FROM pharma_product_batches WHERE product_id = ?", [cleanId])
-    const batchIds = bRows.map((b) => b.id).filter(Boolean)
-    const batchNos = bRows.map((b) => b.batch_no).filter(Boolean)
-
-    const [smRows] = await conn.query("SELECT id, reference_id, batch_no FROM stock_movements WHERE product_id = ?", [cleanId])
-    const [ewmRows] = await conn.query("SELECT id, voucher_no, batch_no FROM export_warehouse_movements WHERE product_id = ?", [cleanId])
-    const movementIds = [
-      ...smRows.map((m) => m.id),
-      ...smRows.map((m) => m.reference_id).filter(Boolean),
-      ...ewmRows.map((m) => m.id),
-      ...ewmRows.map((m) => m.voucher_no ? `GRV-${m.voucher_no}` : null).filter(Boolean),
-    ]
-
-    // Collect all candidate journal entry IDs linked to this product or its batches
-    const jeIdSet = new Set()
-    
-    // Candidate source_ids and IDs
-    const candidateSourceIds = [
-      cleanId,
-      ...batchIds,
-      ...batchNos.map((b) => `STK-IN-${b}`),
-      ...batchNos,
-      ...movementIds,
-      `STK-IN-${cleanId}`,
-    ]
-    if (product?.sku) {
-      candidateSourceIds.push(`STK-IN-${product.sku}`, product.sku)
+    const [pharma] = await conn.query("SELECT id FROM pharma_products WHERE id = ? FOR UPDATE", [cleanId])
+    const [exports] = await conn.query("SELECT id FROM export_products WHERE id = ? FOR UPDATE", [cleanId])
+    if (!pharma.length && !exports.length) {
+      return { status: 404, body: { error: `Stock product '${cleanId}' was not found.` } }
+    }
+    if (pharma.length && exports.length) {
+      return { status: 409, body: { error: "This stock ID exists in both product registers. Resolve the duplicate ID before deleting." } }
     }
 
-    // Query journal entries by source_id
-    if (candidateSourceIds.length > 0) {
-      const placeholders = candidateSourceIds.map(() => "?").join(", ")
-      const [jes] = await conn.query(
-        `SELECT id FROM \`journal_entries\` WHERE source_id IN (${placeholders}) OR id IN (${placeholders})`,
-        [...candidateSourceIds, ...candidateSourceIds]
-      )
-      jes.forEach((j) => jeIdSet.add(j.id))
+    const eligibility = await checkProductDeletable(cleanId, conn)
+    if (!eligibility.canDelete) {
+      return { status: 403, body: { error: eligibility.reason, isPermanentlyBlocked: true } }
     }
 
-    // Query journal entries by ID patterns
-    const [jesByIdPattern] = await conn.query(
-      "SELECT id FROM `journal_entries` WHERE id LIKE ? OR id LIKE ?",
-      [`%${cleanId}%`, `JE-INTAKE-%`]
-    )
-    for (const j of jesByIdPattern) {
-      for (const bId of [...batchIds, ...movementIds]) {
-        if (j.id.includes(bId)) {
-          jeIdSet.add(j.id)
-        }
-      }
+    let linkedRows
+    if (pharma.length) {
+      const [batches] = await conn.query("SELECT id FROM pharma_product_batches WHERE product_id = ?", [cleanId])
+      const [movements] = await conn.query("SELECT id FROM stock_movements WHERE product_id = ?", [cleanId])
+      linkedRows = [...batches, ...movements]
+      await conn.query("DELETE FROM quarantine_records WHERE product_id = ?", [cleanId])
+      await conn.query("DELETE FROM store_transfer_items WHERE product_id = ?", [cleanId])
+      await conn.query("DELETE FROM stock_movements WHERE product_id = ?", [cleanId])
+      await conn.query("DELETE FROM pharma_product_batches WHERE product_id = ?", [cleanId])
+      await conn.query("DELETE FROM pharma_products WHERE id = ?", [cleanId])
+    } else {
+      const [movements] = await conn.query("SELECT id FROM export_warehouse_movements WHERE product_id = ?", [cleanId])
+      linkedRows = movements
+      await conn.query("DELETE FROM export_warehouse_movements WHERE product_id = ?", [cleanId])
+      await conn.query("DELETE FROM export_products WHERE id = ?", [cleanId])
     }
 
-    // Query journal entries by description matching product name or batch numbers (for Inventory intake entries)
-    if (product?.name) {
-      const [jesByName] = await conn.query(
-        `SELECT id FROM \`journal_entries\` 
-         WHERE (source_type IN ('Inventory', 'Inventory Intake', 'Stock Intake') OR id LIKE 'JE-INTAKE-%') 
-           AND description LIKE ?`,
-        [`%${product.name}%`]
-      )
-      jesByName.forEach((j) => jeIdSet.add(j.id))
-    }
-
-    if (product?.sku) {
-      const [jesBySku] = await conn.query(
-        `SELECT id FROM \`journal_entries\` 
-         WHERE (source_type IN ('Inventory', 'Inventory Intake', 'Stock Intake') OR id LIKE 'JE-INTAKE-%') 
-           AND description LIKE ?`,
-        [`%${product.sku}%`]
-      )
-      jesBySku.forEach((j) => jeIdSet.add(j.id))
-    }
-
-    for (const bNo of batchNos) {
-      const [jesByBatch] = await conn.query(
-        `SELECT id FROM \`journal_entries\` 
-         WHERE (source_type IN ('Inventory', 'Inventory Intake', 'Stock Intake') OR id LIKE 'JE-INTAKE-%') 
-           AND (description LIKE ? OR source_id = ?)`,
-        [`%${bNo}%`, `STK-IN-${bNo}`]
-      )
-      jesByBatch.forEach((j) => jeIdSet.add(j.id))
-    }
-
-    // Cascade delete journal_entries (MySQL fk_jel_journal_entry ON DELETE CASCADE automatically purges lines)
-    const jeIdsToDelete = Array.from(jeIdSet)
-    for (const jeId of jeIdsToDelete) {
-      await conn.query("DELETE FROM `journal_entries` WHERE id = ?", [jeId])
-    }
-
-    // 1. Clean up export movements if export product
-    await conn.query("DELETE FROM export_warehouse_movements WHERE product_id = ?", [cleanId])
-    await conn.query("DELETE FROM export_products WHERE id = ?", [cleanId])
-
-    // 2. Clean up pharma batches, movements, store transfers, and quarantine records if pharma product
-    await conn.query("DELETE FROM quarantine_records WHERE product_id = ?", [cleanId])
-    await conn.query("DELETE FROM store_transfer_items WHERE product_id = ?", [cleanId])
-    await conn.query("DELETE FROM stock_movements WHERE product_id = ?", [cleanId])
-    await conn.query("DELETE FROM pharma_product_batches WHERE product_id = ?", [cleanId])
-    await conn.query("DELETE FROM pharma_products WHERE id = ?", [cleanId])
-
-    return {
-      status: 200,
-      body: {
-        success: true,
-        message: `Product ${cleanId} and all associated batches, movements, and accounting entries deleted cleanly.`,
-        deletedJournalEntries: jeIdsToDelete.length,
-      },
-    }
+    const deletedJournalEntries = await deleteIntakeJournals(conn, [cleanId, ...linkedRows.map((row) => row.id)], cleanId)
+    return { status: 200, body: { success: true, deletedJournalEntries } }
   })
 }

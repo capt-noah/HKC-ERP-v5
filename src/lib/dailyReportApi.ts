@@ -153,66 +153,53 @@ export async function fetchDailyReportNotification(): Promise<string | null> {
   return typeof data?.date === "string" ? data.date : null
 }
 
-export interface PharmaSupplierRow {
+export interface DailySalesRow {
   id: string
   date: string
-  supplierName: string
   itemName: string
   qty: number
   uom: string
   cartons: number
-  packSize: number
   unitPrice: number
   total: number
   payAmount: number
   customer: string
   fsNumber: string
   remark: string
-  warehouseCode: string
-  warehouseName: string
 }
 
-export interface PharmaSupplierGroup {
-  supplierName: string
-  rows: PharmaSupplierRow[]
+export interface DailySalesDay {
+  date: string
+  rows: DailySalesRow[]
   totalCartons: number
-  totalQty: number
   totalAmount: number
   totalPaid: number
 }
 
-export interface PharmaSupplierReportResponse {
-  groups: PharmaSupplierGroup[]
-  grandTotals: {
-    totalCartons: number
-    totalQty: number
-    totalAmount: number
-    totalPaid: number
-    totalRows: number
-  }
-  availableSuppliers: string[]
+export interface SupplierStockRow {
+  id: string
+  item: string
+  warehouse: string
+  unit: string
+  opening: number | null
+  sold: number
+  balance: number
 }
 
-export interface PharmaSupplierReportQuery {
-  dateFrom?: string
-  dateTo?: string
-  warehouse?: string
-  supplier?: string
+export interface SupplierStockGroup {
+  supplierName: string
+  rows: SupplierStockRow[]
 }
 
-export async function fetchPharmaSupplierReport(
-  query: PharmaSupplierReportQuery = {}
-): Promise<PharmaSupplierReportResponse> {
-  const params = new URLSearchParams()
-  if (query.dateFrom) params.set("dateFrom", query.dateFrom)
-  if (query.dateTo) params.set("dateTo", query.dateTo)
-  if (query.warehouse && query.warehouse !== "ALL") params.set("warehouse", query.warehouse)
-  if (query.supplier && query.supplier !== "ALL") params.set("supplier", query.supplier)
+export interface SupplierStockReport {
+  asOf: string
+  groups: SupplierStockGroup[]
+}
 
-  const qs = params.toString()
-  const path = `/api/inventory/pharma-supplier-report${qs ? `?${qs}` : ""}`
-  return await fetchDailyReportJson<PharmaSupplierReportResponse>(
-    path,
-    "Failed to load pharma supplier report"
-  )
+export function fetchDailySalesReport() {
+  return fetchDailyReportJson<DailySalesDay[]>("/api/inventory/daily-sales-report", "Failed to load daily report")
+}
+
+export function fetchSupplierStockReport() {
+  return fetchDailyReportJson<SupplierStockReport>("/api/inventory/supplier-stock-report", "Failed to load supplier stock report")
 }

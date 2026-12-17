@@ -229,9 +229,14 @@ salesRouter.delete(["/sales-issues/:id", "/sales_issues/:id"], requireSalesIssue
     const isSuperadmin = userRoles.includes("superadmin")
 
     const eligibility = await checkSalesIssueDeletable(req.params.id)
-    if (eligibility.requiresApproval && !isSuperadmin) {
+    if (!eligibility.canDelete) {
+      return res.status(404).json({ error: eligibility.reason })
+    }
+    if (!isSuperadmin && (eligibility.requiresApproval || !userRoles.includes("sales"))) {
       return res.status(403).json({
-        error: "Direct deletion of a Posted Sales Issue reverses GL ledger and inventory and requires Super Admin approval. Please submit a Deletion Request.",
+        error: eligibility.requiresApproval
+          ? "Deleting a posted Sales Issue requires Superadmin approval. Please submit a deletion request."
+          : "Inventory users must submit a deletion request for this Sales Issue.",
         requiresApproval: true,
         resource_type: "sales_issues",
       })

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from "react"
+import { Fragment, useEffect, useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { ChevronDown, ChevronLeft, ChevronRight, Download } from "lucide-react"
 import { GlassCard } from "@/components/GlassCard"
@@ -8,14 +8,16 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { useFeedback } from "@/context/FeedbackContext"
 import {
   fetchDailyReportTransactions,
-  fetchPharmaSupplierReport,
+  fetchDailySalesReport,
+  fetchSupplierStockReport,
   type DailyReportTransaction,
-  type PharmaSupplierGroup,
-  type PharmaSupplierReportResponse,
+  type DailySalesDay,
+  type SupplierStockGroup,
+  type SupplierStockReport,
 } from "@/lib/dailyReportApi"
-import { dailyReportColumns, groupDailySales, reportDate, reportQty, supplierReportColumns, type DailySalesDay } from "@/lib/dailySalesReport"
+import { dailySalesColumns, reportDate, reportQty, supplierStockColumns, supplierStockPeriodNote, supplierStockSections } from "@/lib/dailySalesReport"
 import { getLocalDateString } from "@/lib/dateUtils"
-import { exportDailyReportPdf, exportPharmaSupplierReportPdf, exportSingleTransactionPdf } from "@/lib/pdfReportExport"
+import { exportDailyReportPdf, exportSupplierStockReportPdf, exportSingleTransactionPdf } from "@/lib/pdfReportExport"
 import { cn } from "@/lib/utils"
 
 type Report = "daily" | "supplier"
@@ -27,7 +29,7 @@ interface DailyReportViewProps {
   onClearSelectedTxId?: () => void
 }
 
-const labels = { daily: "Daily Report", supplier: "Supplier Report" }
+const labels = { daily: "Daily Report", supplier: "Supplier Stock Report" }
 const pageSize = 15
 const rowActionClass = "inline-flex items-center gap-1 rounded-full border border-zinc-200 bg-white px-2.5 py-1.5 text-[10px] font-extrabold text-zinc-800 shadow-xs transition-all hover:bg-zinc-50 active:scale-95 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
 const tableHeader = "border-b border-zinc-200/60 bg-black/[0.02] text-left text-[10px] font-black uppercase tracking-wider text-zinc-500"
@@ -36,10 +38,10 @@ const sheetNumber = cn(sheetCell, "whitespace-nowrap text-right font-mono tabula
 const sheetRow = "border-b border-zinc-100 last:border-0 hover:bg-zinc-50"
 const formatMoney = (value: number) => value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
-function DailySheet({ day }: { day: DailySalesDay }) {
+function SupplierStockSheet({ group }: { group: SupplierStockGroup }) {
   return (
     <div className="grid gap-5">
-      {day.sections.map((section) => (
+      {supplierStockSections(group.rows).map((section) => (
         <div key={section.key} className="overflow-x-auto rounded-xl border border-zinc-200 bg-white">
           <table className="w-full min-w-[420px] table-fixed text-left text-zinc-900">
             <caption className="caption-top border-b border-zinc-100 px-3 py-2.5 text-left text-xs font-bold">
@@ -51,7 +53,7 @@ function DailySheet({ day }: { day: DailySalesDay }) {
             </colgroup>
             <thead className={tableHeader}>
               <tr>
-                {dailyReportColumns.map((label, index) => (
+                {supplierStockColumns.map((label, index) => (
                   <th key={index} scope="col" className={cn("px-3 py-2", (index === 0 || index >= 2) && "text-right")} aria-label={index === 0 ? "Row" : undefined}>{label}</th>
                 ))}
               </tr>
@@ -61,7 +63,7 @@ function DailySheet({ day }: { day: DailySalesDay }) {
                 <tr key={row.id} className={sheetRow}>
                   <td className={cn(sheetNumber, "text-zinc-400")}>{index + 1}</td>
                   <th scope="row" className={cn(sheetCell, "text-left font-bold")}>{row.item}</th>
-                  <td className={sheetNumber}>{reportQty(row.opening)}</td>
+                  <td className={sheetNumber}>{row.opening === null ? "–" : reportQty(row.opening)}</td>
                   <td className={cn(sheetNumber, "font-bold text-rose-700")}>{reportQty(row.sold)}</td>
                   <td className={cn(sheetNumber, "font-bold")}>{row.balance === 0 ? "–" : reportQty(row.balance)}</td>
                 </tr>
@@ -74,24 +76,24 @@ function DailySheet({ day }: { day: DailySalesDay }) {
   )
 }
 
-function SupplierSheet({ group }: { group: PharmaSupplierGroup }) {
+function DailySheet({ day }: { day: DailySalesDay }) {
   return (
     <div className="overflow-x-auto rounded-xl border border-zinc-200 bg-white">
-      <table className="w-full min-w-[990px] table-fixed text-left text-zinc-900" aria-label={`${group.supplierName} sales details`}>
+      <table className="w-full min-w-[990px] table-fixed text-left text-zinc-900" aria-label={`Sales details for ${reportDate(day.date)}`}>
         <colgroup>
           {["10%", "15%", "7%", "6%", "7%", "8%", "9%", "9%", "13%", "8%", "8%"].map((width, index) => <col key={index} style={{ width }} />)}
         </colgroup>
         <thead className={tableHeader}>
           <tr>
-            {supplierReportColumns.map((label, index) => <th key={label} scope="col" className={cn("px-3 py-2", [2, 4, 5, 6, 7].includes(index) && "text-right")}>{label}</th>)}
+            {dailySalesColumns.map((label, index) => <th key={label} scope="col" className={cn("px-3 py-2", [2, 4, 5, 6, 7].includes(index) && "text-right")}>{label}</th>)}
           </tr>
         </thead>
         <tbody>
-          {group.rows.map((row) => (
+          {day.rows.map((row) => (
             <tr key={row.id} className={sheetRow}>
               <td className={cn(sheetCell, "whitespace-nowrap font-mono text-zinc-600")}>{reportDate(row.date)}</td>
               <th scope="row" className={cn(sheetCell, "text-left")}>{row.itemName}</th>
-              <td className={sheetNumber}>{formatMoney(row.qty)}</td>
+              <td className={sheetNumber}>{reportQty(row.qty)}</td>
               <td className={sheetCell}>{row.uom}</td>
               <td className={cn(sheetNumber, "whitespace-nowrap")}>{row.cartons > 0 ? `${reportQty(row.cartons)} Cart` : "–"}</td>
               <td className={sheetNumber}>{formatMoney(row.unitPrice)}</td>
@@ -106,10 +108,10 @@ function SupplierSheet({ group }: { group: PharmaSupplierGroup }) {
         <tfoot className="border-t border-zinc-200 bg-zinc-50">
           <tr className="font-bold">
             <th colSpan={4} scope="row" className={cn(sheetCell, "text-right")}>Subtotal</th>
-            <td className={sheetNumber}>{reportQty(group.totalCartons)}</td>
+            <td className={sheetNumber}>{reportQty(day.totalCartons)}</td>
             <td className={sheetCell} />
-            <td className={cn(sheetNumber, "text-red-700")}>{formatMoney(group.totalAmount)}</td>
-            <td className={cn(sheetNumber, "text-emerald-700")}>{formatMoney(group.totalPaid)}</td>
+            <td className={cn(sheetNumber, "text-red-700")}>{formatMoney(day.totalAmount)}</td>
+            <td className={cn(sheetNumber, "text-emerald-700")}>{formatMoney(day.totalPaid)}</td>
             <td colSpan={3} className={sheetCell} />
           </tr>
         </tfoot>
@@ -123,8 +125,10 @@ export function DailyReportView({ mode = "inventory", initialReportDate, initial
   const navigate = useNavigate()
   const { showToast } = useFeedback()
   const [report, setReport] = useState<Report>("daily")
-  const [transactions, setTransactions] = useState<DailyReportTransaction[] | null>(null)
-  const [supplierData, setSupplierData] = useState<PharmaSupplierReportResponse | null>(null)
+  const [days, setDays] = useState<DailySalesDay[] | null>(null)
+  const [supplierData, setSupplierData] = useState<SupplierStockReport | null>(null)
+  const [selectedTransaction, setSelectedTransaction] = useState<DailyReportTransaction>()
+  const [failedTransaction, setFailedTransaction] = useState<string>()
   const [request, setRequest] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
@@ -141,10 +145,10 @@ export function DailyReportView({ mode = "inventory", initialReportDate, initial
     async function load() {
       try {
         if (report === "daily") {
-          const rows = await fetchDailyReportTransactions()
-          if (active) setTransactions(rows)
+          const data = await fetchDailySalesReport()
+          if (active) setDays(data)
         } else {
-          const data = await fetchPharmaSupplierReport()
+          const data = await fetchSupplierStockReport()
           if (active) setSupplierData(data)
         }
       } catch (err) {
@@ -158,10 +162,12 @@ export function DailyReportView({ mode = "inventory", initialReportDate, initial
     return () => { active = false }
   }, [report, request])
 
-  const days = useMemo(() => groupDailySales(transactions ?? []), [transactions])
+  useEffect(() => {
+    if (isAdmin && (initialReportDate || initialSelectedTxId)) setReport("daily")
+  }, [initialReportDate, initialSelectedTxId, isAdmin])
 
   useEffect(() => {
-    if (!isAdmin || !initialReportDate) return
+    if (!isAdmin || report !== "daily" || !initialReportDate || !days) return
     const index = days.findIndex((day) => day.date === initialReportDate)
     if (index < 0) return
     setPage(Math.floor(index / pageSize) + 1)
@@ -170,29 +176,44 @@ export function DailyReportView({ mode = "inventory", initialReportDate, initial
       document.getElementById(`report-day-${initialReportDate}`)?.scrollIntoView({ block: "start" })
     })
     return () => window.cancelAnimationFrame(frame)
-  }, [days, initialReportDate, isAdmin])
-  const detail = isAdmin && initialSelectedTxId ? transactions?.find((row) => row.id === initialSelectedTxId) : undefined
+  }, [days, initialReportDate, isAdmin, report])
+
+  useEffect(() => {
+    if (!isAdmin || !initialSelectedTxId) return
+    let active = true
+    void fetchDailyReportTransactions().then((rows) => {
+      if (!active) return
+      const transaction = rows.find((row) => row.id === initialSelectedTxId)
+      setSelectedTransaction(transaction)
+      setFailedTransaction(transaction ? undefined : initialSelectedTxId)
+    }).catch(() => {
+      if (active) setFailedTransaction(initialSelectedTxId)
+    })
+    return () => { active = false }
+  }, [initialSelectedTxId, isAdmin])
+
+  const detail = isAdmin && selectedTransaction?.id === initialSelectedTxId ? selectedTransaction : undefined
   const isDaily = report === "daily"
   const headers = isDaily
-    ? ["Date", "Items", "Sale lines", "Actions"]
-    : ["Supplier", "Sale lines", "Cart", "Total (ETB)", "Pay amnt (ETB)", "Actions"]
-  const columnWidths = isDaily ? ["25%", "25%", "25%", "25%"] : ["24%", "13%", "12%", "17%", "19%", "15%"]
-  const total = isDaily ? days.length : supplierData?.groups.length ?? 0
+    ? ["Date", "Sale lines", "Total (ETB)", "Pay amnt (ETB)", "Actions"]
+    : ["Supplier", "Items", "Warehouses", "Actions"]
+  const columnWidths = isDaily ? ["21%", "17%", "21%", "22%", "19%"] : ["35%", "20%", "25%", "20%"]
+  const total = isDaily ? days?.length ?? 0 : supplierData?.groups.length ?? 0
   const lastPage = Math.max(1, Math.ceil(total / pageSize))
   const displayedPage = Math.min(lastPage, page)
   const start = (displayedPage - 1) * pageSize
   const entries = isDaily
-    ? days.slice(start, start + pageSize).map((day) => ({
+    ? (days ?? []).slice(start, start + pageSize).map((day) => ({
         key: day.date,
         label: reportDate(day.date),
-        values: [reportQty(day.itemCount), reportQty(day.saleCount)],
+        values: [reportQty(day.rows.length), formatMoney(day.totalAmount), formatMoney(day.totalPaid)],
         details: () => <DailySheet day={day} />,
       }))
     : (supplierData?.groups ?? []).slice(start, start + pageSize).map((group) => ({
         key: group.supplierName,
         label: group.supplierName,
-        values: [reportQty(group.rows.length), reportQty(group.totalCartons), formatMoney(group.totalAmount), formatMoney(group.totalPaid)],
-        details: () => <SupplierSheet group={group} />,
+        values: [reportQty(group.rows.length), [...new Set(group.rows.map((row) => row.warehouse))].join(", ")],
+        details: () => <SupplierStockSheet group={group} />,
       }))
 
   function switchReport(value: Report) {
@@ -207,8 +228,7 @@ export function DailyReportView({ mode = "inventory", initialReportDate, initial
     try {
       const today = getLocalDateString()
       if (kind === "daily") {
-        const data = transactions ?? await fetchDailyReportTransactions()
-        const reportDays = transactions ? days : groupDailySales(data)
+        const reportDays = days ?? await fetchDailySalesReport()
         const selectedDays = parentKey ? reportDays.filter((day) => day.date === parentKey) : reportDays
         if (!selectedDays.length) {
           showToast("No daily sales to export", "warning")
@@ -216,28 +236,14 @@ export function DailyReportView({ mode = "inventory", initialReportDate, initial
         }
         await exportDailyReportPdf(selectedDays, `Daily_Report_${parentKey || today}.pdf`)
       } else {
-        const data = supplierData ?? await fetchPharmaSupplierReport()
-        const group = parentKey ? data.groups.find((supplier) => supplier.supplierName === parentKey) : undefined
-        if (parentKey ? !group : !data.groups.length) {
-          showToast("No supplier sales to export", "warning")
+        const data = supplierData ?? await fetchSupplierStockReport()
+        const groups = parentKey ? data.groups.filter((group) => group.supplierName === parentKey) : data.groups
+        if (!groups.length) {
+          showToast("No supplier stock to export", "warning")
           return
         }
-        if (group) {
-          const fileLabel = group.supplierName.replace(/[^\p{L}\p{N}-]+/gu, "_").replace(/^_+|_+$/g, "") || "Supplier"
-          await exportPharmaSupplierReportPdf({
-            ...data,
-            groups: [group],
-            grandTotals: {
-              totalCartons: group.totalCartons,
-              totalQty: group.totalQty,
-              totalAmount: group.totalAmount,
-              totalPaid: group.totalPaid,
-              totalRows: group.rows.length,
-            },
-          }, `Supplier_Report_${fileLabel}.pdf`)
-        } else {
-          await exportPharmaSupplierReportPdf(data, `Supplier_Report_${today}.pdf`)
-        }
+        const fileLabel = parentKey?.replace(/[^\p{L}\p{N}-]+/gu, "_").replace(/^_+|_+$/g, "") || today
+        await exportSupplierStockReportPdf({ ...data, groups }, `Supplier_Stock_Report_${fileLabel}.pdf`)
       }
       showToast(`${labels[kind]} exported`, "success")
     } catch (err) {
@@ -270,7 +276,7 @@ export function DailyReportView({ mode = "inventory", initialReportDate, initial
           className="px-4 pt-4 sm:px-6"
           onReload={() => setRequest((current) => current + 1)}
           isReloading={loading}
-          title={isAdmin ? "Daily Report" : (
+          title={(
             <div role="group" aria-label="Report type" className="flex flex-wrap items-center gap-1.5">
               {(["daily", "supplier"] as const).map((kind) => (
                 <button
@@ -286,28 +292,30 @@ export function DailyReportView({ mode = "inventory", initialReportDate, initial
             </div>
           )}
         >
-          {isAdmin ? (
-            <button type="button" onClick={() => void downloadReport("daily")} disabled={Boolean(exporting)} className={toolbarExportClass}>
-              <Download className="size-4" /> {exportLabel}
-            </button>
-          ) : (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button type="button" disabled={Boolean(exporting)} className={toolbarExportClass}>
-                  <Download className="size-4" /> {exportLabel} <ChevronDown className="size-3" />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem onSelect={() => void downloadReport("daily")}>Daily Report (PDF)</DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => void downloadReport("supplier")}>Supplier Report (PDF)</DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button type="button" disabled={Boolean(exporting)} className={toolbarExportClass}>
+                <Download className="size-4" /> {exportLabel} <ChevronDown className="size-3" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={() => void downloadReport("daily")}>Daily Report (PDF)</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void downloadReport("supplier")}>Supplier Stock Report (PDF)</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </FinanceTableToolbar>
 
+        {!isDaily && supplierData && (
+          <p className="px-4 pb-3 text-xs text-zinc-600 sm:px-6">
+            As of {reportDate(supplierData.asOf)}. {supplierStockPeriodNote}
+          </p>
+        )}
+        {failedTransaction && failedTransaction === initialSelectedTxId && (
+          <p role="alert" className="border-b border-red-100 bg-red-50 px-6 py-3 text-sm text-red-800">Could not load the linked transaction.</p>
+        )}
         {error && <p role="alert" className="border-b border-red-100 bg-red-50 px-6 py-3 text-sm text-red-800">{error}</p>}
         <div className="overflow-x-auto border-t border-zinc-200/60">
-          <table className={cn("w-full table-fixed text-xs", isDaily ? "min-w-[430px]" : "min-w-[720px]")} aria-label={labels[report]}>
+          <table className={cn("w-full table-fixed text-xs", isDaily ? "min-w-[560px]" : "min-w-[460px]")} aria-label={labels[report]}>
             <colgroup>
               {columnWidths.map((width, index) => <col key={index} style={{ width }} />)}
             </colgroup>
@@ -363,7 +371,7 @@ export function DailyReportView({ mode = "inventory", initialReportDate, initial
               }) : (
                 <tr>
                   <td colSpan={headers.length} className="px-6 py-12 text-center text-zinc-500">
-                    {loading ? "Loading report…" : error ? "Refresh to try again." : "No sales to show."}
+                    {loading ? "Loading report…" : error ? "Refresh to try again." : isDaily ? "No sales to show." : "No supplier stock to show."}
                   </td>
                 </tr>
               )}

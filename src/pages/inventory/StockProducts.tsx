@@ -148,7 +148,7 @@ export default function StockProducts() {
   const handleRefresh = async () => {
     setIsRefreshing(true)
     try {
-      await erp.loadInventoryData(true)
+      if (!await erp.loadInventoryData(true)) throw new Error("Could not load the latest stock. Please retry.")
       showToast("Inventory Refreshed", "success", "Latest warehouse inventory loaded.")
     } catch (err: any) {
       showToast("Refresh Failed", "warning", err?.message || "Failed to reload inventory.")
@@ -158,8 +158,11 @@ export default function StockProducts() {
   }
 
   useEffect(() => {
-    void erp.loadInventoryData()
-  }, [])
+    const refreshStock = () => { void erp.loadInventoryData(true) }
+    refreshStock()
+    window.addEventListener("focus", refreshStock)
+    return () => window.removeEventListener("focus", refreshStock)
+  }, [user?.id])
 
   useEffect(() => {
     if (!hasCommercialStoreAccess && activeTab !== "Register") {

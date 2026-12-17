@@ -1,12 +1,13 @@
+import { salesWarehouseKey } from "../sales/salesIssueLogic.js"
 import { getMysqlPool } from "../../db/mysqlClient.js"
 
 const pool = getMysqlPool()
 
-export async function checkProductDeletable(productId) {
+export async function checkProductDeletable(productId, conn = pool) {
   const cleanId = String(productId).trim()
 
   // 1. Check pharma sales issue items
-  const [pharmaSales] = await pool.query(
+  const [pharmaSales] = await conn.query(
     "SELECT COUNT(*) as cnt FROM `sales_issue_items` WHERE product_id = ? OR item_id = ?",
     [cleanId, cleanId]
   )
@@ -20,7 +21,7 @@ export async function checkProductDeletable(productId) {
   }
 
   // 2. Check stock movements for outbound sales / dispatch
-  const [movements] = await pool.query(
+  const [movements] = await conn.query(
     "SELECT COUNT(*) as cnt FROM `stock_movements` WHERE product_id = ? AND (movement_type IN ('ISSUE', 'OUTBOUND_SALE', 'DISPATCH', 'SALES_ISSUE') OR reference_type = 'SALES_ISSUE')",
     [cleanId]
   )
@@ -34,7 +35,7 @@ export async function checkProductDeletable(productId) {
   }
 
   // 3. Check export movements for dispatch / sales
-  const [expMov] = await pool.query(
+  const [expMov] = await conn.query(
     "SELECT COUNT(*) as cnt FROM `export_warehouse_movements` WHERE product_id = ? AND movement_type IN ('OUTBOUND_DISPATCH', 'DISPATCH', 'SALE', 'OUTBOUND')",
     [cleanId]
   )
@@ -55,12 +56,12 @@ export async function checkProductDeletable(productId) {
   }
 }
 
-export async function checkBatchDeletable(batchId) {
+export async function checkBatchDeletable(batchId, conn = pool) {
   const cleanId = String(batchId).trim()
 
-  const [bRows] = await pool.query(
-    "SELECT id, product_id, batch_no FROM `pharma_product_batches` WHERE id = ? OR batch_no = ? LIMIT 1",
-    [cleanId, cleanId]
+  const [bRows] = await conn.query(
+    "SELECT id, product_id, warehouse_id, batch_no FROM `pharma_product_batches` WHERE id = ?",
+    [cleanId]
   )
   if (bRows.length === 0) {
     return { canDelete: true, isPermanentlyBlocked: false, reason: "Batch not found." }
@@ -70,30 +71,40 @@ export async function checkBatchDeletable(batchId) {
   const batchNo = batch.batch_no
 
   // 1. Check sales_issue_items
-  const [salesItems] = await pool.query(
-    "SELECT COUNT(*) as cnt FROM `sales_issue_items` WHERE batch_id = ? OR batch_no = ? OR batch_number = ?",
-    [cleanId, batchNo, batchNo]
-  )
-  if (salesItems[0].cnt > 0) {
+  const [salesItems] = await conn.query(`
+    SELECT issue.warehouse_id, item.batch_id FROM sales_issue_items item
+    JOIN sales_issues issue ON issue.id = item.sales_issue_id
+    WHERE item.batch_id = ? OR (
+      (item.product_id = ? OR item.item_id = ?) AND
+      (item.batch_no = ? OR item.batch_number = ? OR item.batch_id = ?)
+      AND NOT EXISTS (SELECT 1 FROM pharma_product_batches other WHERE other.id = item.batch_id)
+    )
+  `, [cleanId, batch.product_id, batch.product_id, batchNo, batchNo, batchNo])
+  const saleCount = salesItems.filter((row) => row.batch_id === cleanId || !row.warehouse_id ||
+    salesWarehouseKey(row.warehouse_id) === salesWarehouseKey(batch.warehouse_id)).length
+  if (saleCount > 0) {
     return {
       canDelete: false,
       isPermanentlyBlocked: true,
-      salesCount: salesItems[0].cnt,
-      reason: `Batch '${batchNo}' has been issued in ${salesItems[0].cnt} sales transaction(s). Deleting it is prohibited to preserve sales orders and COGS history.`,
+      salesCount: saleCount,
+      reason: `Batch '${batchNo}' has been issued in ${saleCount} sales transaction(s). Deleting it is prohibited to preserve sales orders and COGS history.`,
     }
   }
 
   // 2. Check outbound stock movements
-  const [movements] = await pool.query(
-    "SELECT COUNT(*) as cnt FROM `stock_movements` WHERE (batch_no = ? OR batch_no = ?) AND (movement_type IN ('ISSUE', 'OUTBOUND_SALE', 'DISPATCH', 'SALES_ISSUE') OR reference_type = 'SALES_ISSUE')",
-    [batchNo, cleanId]
-  )
-  if (movements[0].cnt > 0) {
+  const [movements] = await conn.query(`
+    SELECT source_batch_id, warehouse_id FROM stock_movements
+    WHERE product_id = ? AND (source_batch_id = ? OR (NULLIF(source_batch_id, '') IS NULL AND batch_no = ?))
+      AND (movement_type IN ('ISSUE', 'OUTBOUND_SALE', 'DISPATCH', 'SALES_ISSUE') OR reference_type = 'SALES_ISSUE')
+  `, [batch.product_id, cleanId, batchNo])
+  const outboundCount = movements.filter((row) => row.source_batch_id === cleanId || !row.warehouse_id ||
+    salesWarehouseKey(row.warehouse_id) === salesWarehouseKey(batch.warehouse_id)).length
+  if (outboundCount > 0) {
     return {
       canDelete: false,
       isPermanentlyBlocked: true,
-      salesCount: movements[0].cnt,
-      reason: `Batch '${batchNo}' has ${movements[0].cnt} outbound sale movement(s). Deletion is prohibited.`,
+      salesCount: outboundCount,
+      reason: `Batch '${batchNo}' has ${outboundCount} outbound sale movement(s). Deletion is prohibited.`,
     }
   }
 
@@ -105,10 +116,10 @@ export async function checkBatchDeletable(batchId) {
   }
 }
 
-export async function checkExportMovementDeletable(movementId) {
+export async function checkExportMovementDeletable(movementId, conn = pool) {
   const cleanId = String(movementId).trim()
 
-  const [mRows] = await pool.query(
+  const [mRows] = await conn.query(
     "SELECT id, product_id, movement_type, voucher_no, net_quantity FROM `export_warehouse_movements` WHERE id = ? LIMIT 1",
     [cleanId]
   )
@@ -127,6 +138,14 @@ export async function checkExportMovementDeletable(movementId) {
     }
   }
 
+  if (mType.includes("REJECT") || mType.includes("LOSS")) {
+    return {
+      canDelete: false,
+      isPermanentlyBlocked: true,
+      reason: "Use the stock cleaning or difference workflow to reverse this adjustment.",
+    }
+  }
+
   return {
     canDelete: true,
     isPermanentlyBlocked: false,
@@ -134,10 +153,10 @@ export async function checkExportMovementDeletable(movementId) {
   }
 }
 
-export async function checkStockMovementDeletable(movementId) {
+export async function checkStockMovementDeletable(movementId, conn = pool) {
   const cleanId = String(movementId).trim()
 
-  const [mRows] = await pool.query(
+  const [mRows] = await conn.query(
     "SELECT id, product_id, batch_no, movement_type, reference_type FROM `stock_movements` WHERE id = ? LIMIT 1",
     [cleanId]
   )
@@ -154,6 +173,14 @@ export async function checkStockMovementDeletable(movementId) {
       canDelete: false,
       isPermanentlyBlocked: true,
       reason: `Stock movement '${cleanId}' is an outbound sale/dispatch movement. Deletion is prohibited.`,
+    }
+  }
+
+  if (!["RECEIPT", "INBOUND", "ENTRY", "OPENING_BALANCE", "ADJUSTMENT_IN", "ADJUSTMENT_OUT"].includes(mType)) {
+    return {
+      canDelete: false,
+      isPermanentlyBlocked: true,
+      reason: "Use the original transfer, quarantine, or source-record workflow to correct this movement.",
     }
   }
 

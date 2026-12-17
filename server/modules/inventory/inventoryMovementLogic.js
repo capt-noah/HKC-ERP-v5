@@ -1,3 +1,4 @@
+import { deleteIntakeJournals, sameStockWarehouse, syncPharmaStockAfterDeletion } from "./inventoryDeletion.js"
 import { pool } from "../../db/client.js"
 import { withTransaction } from "../../db/transactionHelper.js"
 import { getTableColumns, normalizeBodyToDbColumns, sanitizeSqlValue, unwrapRow } from "../../db/dbUtils.js"
@@ -162,68 +163,92 @@ export async function updateMovement(id, updates = {}, tableName = "stock_moveme
 
 export async function deleteMovement(id, tableName = "stock_movements") {
   const cleanId = String(id).trim()
-
-  const guard = tableName === "export_warehouse_movements"
-    ? await checkExportMovementDeletable(cleanId)
-    : await checkStockMovementDeletable(cleanId)
-  if (!guard.canDelete) {
-    return { status: 403, body: { error: guard.reason, isPermanentlyBlocked: true } }
-  }
+  const isExport = tableName === "export_warehouse_movements"
+  const productTable = isExport ? "export_products" : "pharma_products"
+  const conflict = (error) => ({ status: 409, body: { error } })
 
   return await withTransaction(async (conn) => {
-    const [existing] = await conn.query(`SELECT * FROM \`${tableName}\` WHERE id = ?`, [cleanId])
-    if (existing.length === 0) {
-      return { status: 404, body: { error: `Movement '${cleanId}' not found in ${tableName}.` } }
-    }
-
+    const [target] = await conn.query(`SELECT product_id FROM \`${tableName}\` WHERE id = ?`, [cleanId])
+    const [products] = target.length
+      ? await conn.query(`SELECT * FROM \`${productTable}\` WHERE id = ? FOR UPDATE`, [target[0].product_id])
+      : [[]]
+    const [existing] = await conn.query(`SELECT * FROM \`${tableName}\` WHERE id = ? FOR UPDATE`, [cleanId])
+    if (!existing.length) return { status: 404, body: { error: `Movement '${cleanId}' was not found.` } }
     const row = existing[0]
+    const product = products[0]
+    if (row.product_id !== target[0]?.product_id) return conflict("The movement changed. Refresh and try again.")
 
-    // 1. Restore quantity if an export reject deduction is deleted
-    if (tableName === "export_warehouse_movements" && row.product_id && row.net_quantity) {
-      if (row.movement_type === "REJECT_DEDUCTION" || String(row.movement_type).toUpperCase().includes("REJECT")) {
-        await conn.query(
-          "UPDATE export_products SET quantity = quantity + ?, updated_at = NOW(3) WHERE id = ?",
-          [Number(row.net_quantity), row.product_id]
-        )
+    const guard = isExport ? await checkExportMovementDeletable(cleanId, conn) : await checkStockMovementDeletable(cleanId, conn)
+    if (!guard.canDelete) {
+      return { status: 403, body: { error: guard.reason, isPermanentlyBlocked: true } }
+    }
+
+    if (!isExport && product) {
+      const type = String(row.movement_type).toUpperCase()
+      const quantity = Math.abs(Number(row.quantity || 0))
+      const delta = type === "ADJUSTMENT_OUT" ? quantity : -quantity
+      const [batches] = await conn.query("SELECT * FROM pharma_product_batches WHERE product_id = ? FOR UPDATE", [product.id])
+      const matches = batches.filter((batch) =>
+        sameStockWarehouse(batch.warehouse_id || product.warehouse_id, row.warehouse_id || product.warehouse_id)
+        && (row.source_batch_id
+          ? batch.id === row.source_batch_id
+          : String(batch.batch_no || "").toLowerCase() === String(row.batch_no || "").toLowerCase())
+      )
+      if ((batches.length || row.source_batch_id) && matches.length !== 1) {
+        return conflict("The movement does not identify one stock batch in this warehouse. Correct its batch link before deleting.")
       }
+      const batch = matches[0]
+      const remaining = Number(batch?.quantity ?? product.quantity ?? 0) + delta
+      if (remaining < 0) return conflict("Stock from this receipt has already been used. Deleting it would make the batch balance negative.")
+      if (String(batch?.qa_status).toLowerCase() === "quarantined") {
+        return conflict("Resolve the batch quarantine before deleting the stock movement.")
+      }
+      const [later] = await conn.query(`
+        SELECT id, warehouse_id, balance_after FROM stock_movements
+        WHERE product_id = ? AND (movement_date, created_at, id) > (?, ?, ?)
+        ORDER BY movement_date, created_at, id FOR UPDATE
+      `, [row.product_id, row.movement_date, row.created_at, cleanId])
+      const sameWarehouseRows = later.filter((entry) => sameStockWarehouse(entry.warehouse_id, row.warehouse_id) && entry.balance_after != null)
+      if (sameWarehouseRows.some((entry) => Number(entry.balance_after) + delta < 0)) {
+        return conflict("Deleting this movement would make a later stock balance negative.")
+      }
+      if (batch) {
+        await conn.query("UPDATE pharma_product_batches SET quantity = ?, updated_at = NOW(3) WHERE id = ?", [remaining, batch.id])
+      }
+      if (sameWarehouseRows.length) {
+        await conn.query("UPDATE stock_movements SET balance_after = balance_after + ?, updated_at = NOW(3) WHERE id IN (?)",
+          [delta, sameWarehouseRows.map((entry) => entry.id)])
+      }
+      await syncPharmaStockAfterDeletion(conn, product, remaining)
     }
 
-    // 2. Atomically delete linked journal entries and journal entry lines
-    const voucherOrRef = row.voucher_no || row.reference_id || row.batch_no || ""
-    const [jes] = await conn.query(
-      `SELECT id FROM \`journal_entries\` 
-       WHERE source_id IN (?, ?, ?, ?) 
-          OR id IN (?, ?) 
-          OR id LIKE ? 
-          OR (
-            (source_type IN ('Inventory', 'Inventory Intake', 'Stock Intake') OR id LIKE 'JE-INTAKE-%') 
-            AND description LIKE ?
-          )`,
-      [cleanId, `STK-IN-${cleanId}`, `STK-LOSS-REJECT-${cleanId}`, `STK-IN-${voucherOrRef}`, cleanId, `JE-INTAKE-${cleanId}`, `%${cleanId}%`, `%${cleanId}%`]
-    )
-    for (const j of jes) {
-      await conn.query("DELETE FROM `journal_entries` WHERE id = ?", [j.id])
+    const isExportReceipt = ["INBOUND_RECEIPT", "GRV_ENTRY", "ENTRY", "RECEIPT"].includes(String(row.movement_type).toUpperCase())
+    if (isExport && isExportReceipt && Number(row.net_quantity) < Number(row.gross_quantity)) {
+      return conflict("This receipt has been used or adjusted. Correct the linked dispatch or cleaning difference before deleting it.")
     }
 
-    // 3. Delete the movement record
     await conn.query(`DELETE FROM \`${tableName}\` WHERE id = ?`, [cleanId])
+    const deletedJournalEntries = await deleteIntakeJournals(conn, [cleanId])
 
-    // 4. If export warehouse movement, update parent product cumulative valuation & net quantity
-    if (tableName === "export_warehouse_movements" && row.product_id) {
-      const [remRows] = await conn.query(
-        "SELECT * FROM `export_warehouse_movements` WHERE product_id = ?",
-        [row.product_id]
-      )
-      const intakeRows = remRows.filter(m => m.movement_type === "INBOUND_RECEIPT" || Number(m.net_quantity || 0) > 0)
-      const newIntakeVal = intakeRows.reduce((s, m) => s + (Number(m.gross_quantity || m.net_quantity || 0) * Number(m.unit_price || 0)), 0)
-      const newNetQty = remRows.reduce((s, m) => s + Number(m.net_quantity || 0), 0)
-      await conn.query(
-        "UPDATE `export_products` SET quantity = ?, total_stock_value = ?, updated_at = NOW(3) WHERE id = ?",
-        [newNetQty, newIntakeVal, row.product_id]
-      )
+    if (isExport && product) {
+      const [[totals]] = await conn.query(`
+        SELECT COALESCE(SUM(net_quantity), 0) AS quantity,
+          COALESCE(SUM(net_quantity * unit_price), 0) AS value
+        FROM export_warehouse_movements
+        WHERE product_id = ? AND UPPER(movement_type) IN ('INBOUND_RECEIPT','GRV_ENTRY','ENTRY','RECEIPT')
+      `, [row.product_id])
+      const quantity = Number(totals.quantity)
+      const value = Number(totals.value)
+      const cost = quantity > 0 ? Math.round(value / quantity * 100) / 100 : product.unit_cost
+      const status = quantity === 0 ? "Out of Stock" : quantity < 20 ? "Low Stock" : "In Stock"
+      await conn.query(`
+        UPDATE export_products SET quantity = ?, total_quantity = ?, total_stock_value = ?,
+          unit_cost = ?, status = ?, updated_at = NOW(3)
+        WHERE id = ?
+      `, [quantity, quantity + Number(product.quantity_sold || 0), value, cost, status, row.product_id])
     }
 
-    return { status: 200, body: { success: true, message: `Movement '${cleanId}' and linked entries deleted.`, deletedJournalEntries: jes.length } }
+    return { status: 200, body: { success: true, deletedJournalEntries } }
   })
 }
 

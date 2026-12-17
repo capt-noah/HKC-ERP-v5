@@ -1,7 +1,8 @@
+import { getCreditReceived, loadCreditReceiptTotals } from "../sales/creditReceipts.js"
 import { pool } from "../../db/client.js"
 import { getAllWarehouses } from "../../utils/warehouseUtils.js"
 import { getDailyReportNotificationCutoff, getLocalDateString } from "../../utils/dateUtils.js"
-import { createSupplierReportLookup, supplierNameKey } from "./supplierReportSuppliers.js"
+import { createSupplierReportLookup, recordedReceiptSupplier, supplierNameKey } from "./supplierReportSuppliers.js"
 
 function canonicalWarehouseKey(val, warehouses = []) {
   if (!val) return ""
@@ -36,6 +37,14 @@ function resolveWarehouseInfo(rawWh, warehouses = []) {
     warehouseType: wType,
     canonicalKey: key,
   }
+}
+
+function reportWarehouseScope(user, warehouses) {
+  const roles = Array.isArray(user?.roles) ? user.roles : [user?.role]
+  const ids = Array.isArray(user?.warehouse_ids) ? user.warehouse_ids : [user?.warehouse_id].filter(Boolean)
+  return !roles.includes("superadmin") && ids.length
+    ? new Set(ids.map((id) => canonicalWarehouseKey(id, warehouses)))
+    : null
 }
 
 function classifyPharmaMovement(rawType) {
@@ -777,6 +786,207 @@ export async function getPharmaSupplierReport(query = {}, user = null) {
       grandTotals,
       availableSuppliers: [...new Map(supplierLookup.availableSuppliers.map((name) => [supplierNameKey(name), name])).values()]
         .sort((a, b) => a.localeCompare(b)),
+    },
+  }
+}
+
+export async function getDailySalesReport(user) {
+  const [warehouses, [rows], receipts] = await Promise.all([
+    getAllWarehouses(),
+    pool.query(`
+      SELECT line.id, line.sales_issue_id, line.item_name, line.quantity, line.unit_price,
+        line.total_price, line.amount, issue.sale_date, issue.created_at, issue.warehouse_id,
+        issue.fs_no, issue.reference_no, issue.customer_name, issue.payment_type,
+        issue.amount_paid, issue.net_receivable, issue.total_amount,
+        COALESCE(pharma.name, commodity.name) AS product_name,
+        COALESCE(pharma.unit, commodity.unit) AS unit, pharma.quantity_per_pack
+      FROM sales_issue_items line
+      JOIN sales_issues issue ON issue.id = line.sales_issue_id
+      LEFT JOIN pharma_products pharma ON pharma.id = COALESCE(NULLIF(line.product_id, ''), line.item_id)
+      LEFT JOIN export_products commodity ON commodity.id = COALESCE(NULLIF(line.product_id, ''), line.item_id)
+      WHERE UPPER(issue.status) = 'POSTED'
+      ORDER BY issue.sale_date DESC, issue.created_at ASC, issue.id, line.id
+    `),
+    loadCreditReceiptTotals(),
+  ])
+  const scope = reportWarehouseScope(user, warehouses)
+  const issues = new Map()
+  for (const line of rows) {
+    const warehouse = resolveWarehouseInfo(line.warehouse_id, warehouses)
+    if (scope && !scope.has(warehouse.canonicalKey)) continue
+    const lines = issues.get(line.sales_issue_id) || []
+    lines.push(line)
+    issues.set(line.sales_issue_id, lines)
+  }
+
+  const cents = (amount) => Math.round(Number(amount || 0) * 100)
+  const days = new Map()
+  for (const lines of issues.values()) {
+    const issue = lines[0]
+    const date = normalizeDateStr(issue.sale_date, issue.created_at)
+    const totals = lines.map((line) => cents(line.total_price ?? line.amount ?? Number(line.quantity) * Number(line.unit_price)))
+    const subtotal = totals.reduce((sum, value) => sum + value, 0)
+    const due = cents(issue.net_receivable ?? issue.total_amount)
+    const received = /^cash$/i.test(String(issue.payment_type).trim())
+      ? cents(issue.amount_paid ?? (due / 100))
+      : cents(getCreditReceived(receipts, issue.sales_issue_id, issue.fs_no))
+    const paid = Math.max(0, Math.min(due, received))
+    const day = days.get(date) || { date, rows: [], totalCartons: 0, totalAmount: 0, totalPaid: 0 }
+    days.set(date, day)
+
+    // Allocate whole cents across the issue once, including when one product was split across lots.
+    let cumulativeTotal = 0
+    let allocated = 0
+    let cartons = 0
+    lines.forEach((line, index) => {
+      const qty = Number(line.quantity || 0)
+      const pack = Number(line.quantity_per_pack || 1)
+      const lineCartons = pack > 1 ? Math.round(qty / pack * 100) / 100 : 0
+      cumulativeTotal += totals[index]
+      const nextAllocated = subtotal > 0 ? Math.round(paid * cumulativeTotal / subtotal) : 0
+      day.rows.push({
+        id: line.id,
+        date,
+        itemName: line.item_name || line.product_name || "Unknown item",
+        qty,
+        uom: line.unit || "Unit",
+        cartons: lineCartons,
+        unitPrice: Number(line.unit_price || 0),
+        total: totals[index] / 100,
+        payAmount: (nextAllocated - allocated) / 100,
+        customer: line.customer_name || "",
+        fsNumber: line.fs_no || line.sales_issue_id,
+        remark: line.reference_no === line.fs_no ? "" : line.reference_no || "",
+      })
+      cartons += lineCartons
+      allocated = nextAllocated
+    })
+    day.totalCartons = (cents(day.totalCartons) + cents(cartons)) / 100
+    day.totalAmount = (cents(day.totalAmount) + subtotal) / 100
+    day.totalPaid = (cents(day.totalPaid) + allocated) / 100
+  }
+  return { status: 200, body: [...days.values()].sort((a, b) => b.date.localeCompare(a.date)) }
+}
+
+export async function getSupplierStockReport(user) {
+  const [warehouses, [products], [batches], [suppliers], [movements]] = await Promise.all([
+    getAllWarehouses(),
+    pool.query("SELECT id, name, unit, warehouse_id, batch_no, quantity, quantity_per_pack, supplier_id, supplier_name FROM pharma_products"),
+    pool.query("SELECT id, product_id, warehouse_id, batch_no, quantity, qa_status FROM pharma_product_batches"),
+    pool.query("SELECT id, name FROM suppliers"),
+    pool.query(`
+      SELECT sm.product_id, sm.warehouse_id, sm.batch_no, sm.source_batch_id, sm.movement_type,
+        sm.quantity, sm.party, sm.notes, sm.reference_type
+      FROM stock_movements sm
+    `),
+  ])
+  const scope = reportWarehouseScope(user, warehouses)
+  const asOf = getLocalDateString()
+  const productById = new Map(products.map((product) => [product.id, product]))
+  const supplierById = new Map(suppliers.map((supplier) => [supplier.id, supplier.name]))
+  const batchesById = new Map()
+  const lotsByKey = new Map()
+  const productsWithLots = new Set()
+  const lots = []
+  const registeredSuppliers = new Map(suppliers.map((supplier) => [supplierNameKey(supplier.name), supplier.name]))
+
+  const warehouseFor = (value) => resolveWarehouseInfo(value, warehouses)
+  const visible = (warehouse) => warehouse.warehouseType === "PHARMA_WH" && (!scope || scope.has(warehouse.canonicalKey))
+  const keyFor = (productId, warehouse, batchNo) => JSON.stringify([productId, warehouse.canonicalKey, String(batchNo || "").trim().toUpperCase()])
+
+  function addLot(product, warehouse, batch, balance, useProductSupplier = true) {
+    const key = keyFor(product.id, warehouse, batch.batch_no)
+    const lot = { key, product, warehouse, balance, net: 0, sold: 0, receiptSuppliers: new Set(), useProductSupplier }
+    lots.push(lot)
+    return lot
+  }
+
+  for (const batch of batches) {
+    const product = productById.get(batch.product_id)
+    if (!product) continue
+    productsWithLots.add(product.id)
+    const warehouse = warehouseFor(batch.warehouse_id || product.warehouse_id)
+    if (!visible(warehouse)) continue
+    const balance = String(batch.qa_status).toLowerCase() === "quarantined" ? 0 : Number(batch.quantity || 0)
+    const lot = addLot(product, warehouse, batch, balance)
+    batchesById.set(batch.id, lot)
+    const matching = lotsByKey.get(lot.key) || []
+    matching.push(lot)
+    lotsByKey.set(lot.key, matching)
+  }
+
+  for (const product of products) {
+    const warehouse = warehouseFor(product.warehouse_id)
+    if (productsWithLots.has(product.id) || !visible(warehouse)) continue
+    const lot = addLot(product, warehouse, product, Number(product.quantity || 0))
+    lotsByKey.set(lot.key, [lot])
+  }
+
+  const unmatchedLots = new Map()
+  for (const movement of movements) {
+    const product = productById.get(movement.product_id)
+    if (!product) continue
+    const warehouse = warehouseFor(movement.warehouse_id || product.warehouse_id)
+    if (!visible(warehouse)) continue
+    const key = keyFor(product.id, warehouse, movement.batch_no)
+    const source = batchesById.get(movement.source_batch_id)
+    const matching = lotsByKey.get(key) || []
+    let lot = source?.product.id === product.id && source.warehouse.canonicalKey === warehouse.canonicalKey
+      ? source : matching.length === 1 ? matching[0] : unmatchedLots.get(key)
+    if (!lot) {
+      lot = addLot(product, warehouse, movement, 0, matching.length === 0)
+      unmatchedLots.set(key, lot)
+    }
+
+    const category = classifyPharmaMovement(movement.movement_type)
+    const qty = Math.abs(Number(movement.quantity || 0))
+    const kind = String(movement.movement_type).toUpperCase()
+    const inflow = ["ADDED", "TRANSFER_IN", "RELEASE"].includes(category) || kind === "ADJUSTMENT_IN"
+    const outflow = ["SOLD", "TRANSFER_OUT", "QUARANTINE"].includes(category) || kind === "ADJUSTMENT_OUT"
+    if (kind !== "OPENING_BALANCE") lot.net += inflow ? qty : outflow ? -qty : Number(movement.quantity || 0)
+    if (category === "SOLD" && String(movement.reference_type).toUpperCase() === "SALES_ISSUE") lot.sold += qty
+    if (category === "ADDED") {
+      const supplier = registeredSuppliers.get(supplierNameKey(movement.party)) || recordedReceiptSupplier(movement)
+      if (supplier) lot.receiptSuppliers.add(supplierNameKey(supplier))
+      if (supplier && !registeredSuppliers.has(supplierNameKey(supplier))) registeredSuppliers.set(supplierNameKey(supplier), supplier)
+    }
+  }
+
+  const groups = new Map()
+  for (const lot of lots) {
+    const { product, warehouse } = lot
+    const candidates = [...lot.receiptSuppliers]
+    const supplierName = (candidates.length === 1 ? registeredSuppliers.get(candidates[0]) : "")
+      || (candidates.length === 0 && lot.useProductSupplier ? supplierById.get(product.supplier_id) || recordedReceiptSupplier({ party: product.supplier_name }) : "")
+      || "Unassigned Supplier"
+    const groupKey = supplierNameKey(supplierName)
+    const group = groups.get(groupKey) || { supplierName, rows: new Map() }
+    groups.set(groupKey, group)
+    const pack = Number(product.quantity_per_pack || 1)
+    const unit = pack > 1 ? "Cart" : product.unit || "Unit"
+    const rowKey = JSON.stringify([product.id, warehouse.canonicalKey, unit])
+    const row = group.rows.get(rowKey) || { id: rowKey, item: product.name, warehouse: warehouse.warehouseCode, unit, opening: 0, sold: 0, balance: 0 }
+    const divisor = Math.max(1, pack)
+    const opening = lot.balance - lot.net
+    // A negative reconstructed opening signals that the available ledger and on-hand stock disagree.
+    row.opening = row.opening === null || opening < -0.00001 ? null : row.opening + Math.max(0, opening) / divisor
+    row.sold += lot.sold / divisor
+    row.balance += lot.balance / divisor
+    group.rows.set(rowKey, row)
+  }
+
+  return {
+    status: 200,
+    body: {
+      asOf,
+      groups: [...groups.values()].map((group) => ({
+        supplierName: group.supplierName,
+        rows: [...group.rows.values()].sort((a, b) => a.warehouse.localeCompare(b.warehouse) || a.unit.localeCompare(b.unit) || a.item.localeCompare(b.item)),
+      })).sort((a, b) => {
+        if (a.supplierName === "Unassigned Supplier") return 1
+        if (b.supplierName === "Unassigned Supplier") return -1
+        return a.supplierName.localeCompare(b.supplierName)
+      }),
     },
   }
 }

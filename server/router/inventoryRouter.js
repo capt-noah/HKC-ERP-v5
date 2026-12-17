@@ -425,6 +425,24 @@ inventoryRouter.get(
   }
 )
 
+inventoryRouter.get("/inventory/daily-sales-report", requireInventoryMutation, async (req, res, next) => {
+  try {
+    const result = await inventoryService.getDailySalesReport(req.user)
+    res.status(result.status).json(result.body)
+  } catch (err) {
+    next(err)
+  }
+})
+
+inventoryRouter.get("/inventory/supplier-stock-report", requireInventoryMutation, async (req, res, next) => {
+  try {
+    const result = await inventoryService.getSupplierStockReport(req.user)
+    res.status(result.status).json(result.body)
+  } catch (err) {
+    next(err)
+  }
+})
+
 inventoryRouter.get(
   ["/admin/daily-report-notification", "/inventory/transaction-notifications", "/admin/transaction-notifications"],
   requireSuperadmin,
