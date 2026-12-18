@@ -350,7 +350,12 @@ export function computeCustomerPaymentRankings(input: RankingInput): CustomerPay
   const metrics: CustomerPaymentRankMetrics[] = [...accumulators.values()].map((acc) => {
     const hasSamples = acc.daysSamples.length > 0
     const meetsMinimum = acc.settled >= config.min_settled_invoices
-    const rated = config.enabled && hasSamples && meetsMinimum
+    // `min_settled_invoices` exists so one lucky early payment cannot crown a
+    // customer a fast payer. It must NOT shelter customers who simply never pay:
+    // an open, ageing credit invoice is evidence of slowness in its own right, so
+    // open-invoice history qualifies a customer for ranking on that basis alone.
+    const hasOpenEvidence = config.include_open_invoices && acc.open > 0
+    const rated = config.enabled && hasSamples && (meetsMinimum || hasOpenEvidence)
 
     const avgDays = hasSamples
       ? Math.round(acc.daysSamples.reduce((sum, d) => sum + d, 0) / acc.daysSamples.length)
