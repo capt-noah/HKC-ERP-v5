@@ -19,11 +19,23 @@ import {
   Tag,
   UserCheck,
   MoreVertical,
+  Gauge,
+  Percent,
+  Info,
 } from "lucide-react"
 import { useErpStore, type Warehouse, type WarehouseType } from "@/lib/erpStore"
 import { useFinanceStore } from "@/lib/financeStore"
 import { OPERATING_WAREHOUSES, isExportWarehouse, getWarehouseType } from "@/lib/warehouses"
 import { loadResource } from "@/lib/apiPersistence"
+import {
+  resolveCreditRankingConfig,
+  DEFAULT_CUSTOMER_CREDIT_RANKING_CONFIG,
+  RANK_TONE_CLASSES,
+  RANK_TONE_OPTIONS,
+  type CustomerCreditRankingConfig,
+  type CustomerPaymentRankTier,
+  type RankTierTone,
+} from "@/lib/customerCreditRanking"
 import { cn } from "@/lib/utils"
 import { LoadingDots } from "@/components/ui/LoadingDots"
 
@@ -80,7 +92,7 @@ export default function AdminSettings() {
   const [warehouses, setWarehouses] = useState<Warehouse[]>(() => erp.getWarehouses())
 
   const [loading, setLoading] = useState(true)
-  const [activeTab, setActiveTab] = useState<"general" | "warehouses" | "rates">("general")
+  const [activeTab, setActiveTab] = useState<"general" | "warehouses" | "rates" | "ranking">("general")
   const [isSaved, setIsSaved] = useState(false)
 
   // 1. General & Entity Profile State
@@ -98,6 +110,11 @@ export default function AdminSettings() {
   const [storageIncrement, setStorageIncrement] = useState<number | "">(companySettings.storage_increment_per_month ?? 0)
   const [maxStorageMonth, setMaxStorageMonth] = useState<number | "">(companySettings.max_storage_month_cap ?? 0)
   const [storageFreeDays, setStorageFreeDays] = useState<number | "">(companySettings.storage_free_days ?? 0)
+
+  // 2b. Customer Credit Ranking & External Fee State (non-financial indicator)
+  const [rankingConfig, setRankingConfig] = useState<CustomerCreditRankingConfig>(() =>
+    resolveCreditRankingConfig(companySettings)
+  )
 
   // 3. Default GL Account Mappings State
   const [defaultInventoryAcc, setDefaultInventoryAcc] = useState(companySettings.default_inventory_account_id || "")
@@ -139,6 +156,7 @@ export default function AdminSettings() {
     setDefaultCogsAcc(s.default_cogs_account_id || "")
     setDefaultDamageAcc(s.default_damage_account_id || "")
     setDefaultCashAcc(s.default_cash_account_id || "")
+    setRankingConfig(resolveCreditRankingConfig(s))
   }
 
   // Fetch verified data from DB / stores on initial mount
@@ -235,6 +253,24 @@ export default function AdminSettings() {
           default_cogs_account_id: defaultCogsAcc,
           default_damage_account_id: defaultDamageAcc,
           default_cash_account_id: defaultCashAcc,
+          // Commercial indicator only — never posted to the ledger.
+          customer_credit_ranking: {
+            enabled: rankingConfig.enabled,
+            lookback_months: Number(rankingConfig.lookback_months) || 0,
+            min_settled_invoices: Number(rankingConfig.min_settled_invoices) || 0,
+            include_open_invoices: rankingConfig.include_open_invoices,
+            on_time_grace_days: Number(rankingConfig.on_time_grace_days) || 0,
+            external_fee_basis: rankingConfig.external_fee_basis,
+            external_fee_label: rankingConfig.external_fee_label,
+            tiers: rankingConfig.tiers.map((tier) => ({
+              id: tier.id,
+              label: tier.label,
+              max_avg_days: tier.max_avg_days,
+              external_fee_percent: Number(tier.external_fee_percent) || 0,
+              tone: tier.tone,
+              description: tier.description,
+            })),
+          },
         }
 
         erp.updateCompanySettings(updated)
@@ -355,6 +391,7 @@ export default function AdminSettings() {
     { id: "general" as const, label: "Company Profile", icon: Building2, description: "Legal entity, TIN, address & currency" },
     { id: "warehouses" as const, label: "Warehouse Facilities", icon: WarehouseIcon, description: "Change warehouse names, codes & details" },
     { id: "rates" as const, label: "Processing & Storage", icon: SlidersHorizontal, description: "Toll fee rates & tiered monthly storage" },
+    { id: "ranking" as const, label: "Customer Credit Ranking", icon: Gauge, description: "Payment-speed tiers & external fee rates" },
   ]
 
   return (
@@ -735,8 +772,294 @@ export default function AdminSettings() {
                 </div>
               )}
 
+              {/* Tab 4: Customer Credit Ranking & External Fee */}
+              {activeTab === "ranking" && (
+                <div key="ranking" className="flex flex-col gap-5">
+                  <GlassCard>
+                    <div className="flex items-center gap-3.5 mb-6 pb-4 border-b border-black/5">
+                      <div className="p-2.5 rounded-2xl bg-sky-100 text-sky-700">
+                        <Gauge className="size-5" />
+                      </div>
+                      <div>
+                        <h3 className="text-lg font-bold text-black">Customer Credit Payment Ranking</h3>
+                        <p className="text-xs text-gray-400">Rank customers by how quickly they settle credit sales, and set the indicative external fee per tier.</p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-start gap-2.5 mb-5 p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200/70">
+                      <Info className="size-4 text-amber-600 shrink-0 mt-0.5" />
+                      <p className="text-[11px] font-semibold text-amber-800 leading-relaxed">
+                        The external fee is a commercial indicator shown on the customer registry only. It is <strong>not</strong> posted to the general ledger,
+                        not added to invoice totals, and is excluded from all finance, receivable and tax reports.
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-5 mb-5">
+                      <div className="flex items-center justify-between gap-4 p-3.5 rounded-2xl bg-black/[0.02] border border-black/10">
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-black uppercase tracking-wider">Enable Ranking</p>
+                          <p className="text-[11px] text-gray-400 mt-0.5">Turn the payment-speed tiers and external fee display on or off.</p>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={rankingConfig.enabled}
+                          onClick={() => setRankingConfig((prev) => ({ ...prev, enabled: !prev.enabled }))}
+                          className={cn(
+                            "relative w-12 h-6.5 rounded-full shrink-0 transition-colors cursor-pointer",
+                            rankingConfig.enabled ? "bg-emerald-600" : "bg-zinc-300"
+                          )}
+                        >
+                          <span
+                            className={cn(
+                              "absolute top-0.5 size-5.5 rounded-full bg-white shadow-sm transition-all",
+                              rankingConfig.enabled ? "left-6" : "left-0.5"
+                            )}
+                          />
+                        </button>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-black uppercase tracking-wider mb-2">External Fee Label</label>
+                        <input
+                          type="text"
+                          value={rankingConfig.external_fee_label}
+                          placeholder="e.g. External Service Fee"
+                          onChange={(e) => setRankingConfig((prev) => ({ ...prev, external_fee_label: e.target.value }))}
+                          className="w-full bg-black/[0.02] border border-black/10 rounded-2xl px-4 py-3 text-sm font-semibold text-black outline-none focus:border-emerald-600 focus:bg-white transition-colors"
+                        />
+                        <p className="text-[11px] text-gray-400 mt-1">Wording used wherever the indicative fee is displayed.</p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-5 mb-5">
+                      <div>
+                        <label className="block text-xs font-bold text-black uppercase tracking-wider mb-2">History Window (Months)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="1"
+                          value={rankingConfig.lookback_months}
+                          onChange={(e) => setRankingConfig((prev) => ({ ...prev, lookback_months: e.target.value === "" ? 0 : Number(e.target.value) }))}
+                          className="w-full bg-black/[0.02] border border-black/10 rounded-2xl px-4 py-3 text-sm font-semibold text-black outline-none focus:border-emerald-600 focus:bg-white transition-colors font-mono"
+                        />
+                        <p className="text-[11px] text-gray-400 mt-1">Credit invoices older than this are ignored. 0 = entire history.</p>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-black uppercase tracking-wider mb-2">Min. Settled Invoices</label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="1"
+                          value={rankingConfig.min_settled_invoices}
+                          onChange={(e) => setRankingConfig((prev) => ({ ...prev, min_settled_invoices: e.target.value === "" ? 0 : Number(e.target.value) }))}
+                          className="w-full bg-black/[0.02] border border-black/10 rounded-2xl px-4 py-3 text-sm font-semibold text-black outline-none focus:border-emerald-600 focus:bg-white transition-colors font-mono"
+                        />
+                        <p className="text-[11px] text-gray-400 mt-1">Customers below this stay &quot;Unrated&quot; and carry no fee.</p>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-black uppercase tracking-wider mb-2">On-Time Grace (Days)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="1"
+                          value={rankingConfig.on_time_grace_days}
+                          onChange={(e) => setRankingConfig((prev) => ({ ...prev, on_time_grace_days: e.target.value === "" ? 0 : Number(e.target.value) }))}
+                          className="w-full bg-black/[0.02] border border-black/10 rounded-2xl px-4 py-3 text-sm font-semibold text-black outline-none focus:border-emerald-600 focus:bg-white transition-colors font-mono"
+                        />
+                        <p className="text-[11px] text-gray-400 mt-1">Days past due still counted as paid on time.</p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                      <div>
+                        <label className="block text-xs font-bold text-black uppercase tracking-wider mb-2">External Fee Basis</label>
+                        <select
+                          value={rankingConfig.external_fee_basis}
+                          onChange={(e) => setRankingConfig((prev) => ({ ...prev, external_fee_basis: e.target.value as CustomerCreditRankingConfig["external_fee_basis"] }))}
+                          className="w-full bg-black/[0.02] border border-black/10 rounded-2xl px-4 py-3 text-sm font-semibold text-black outline-none focus:border-emerald-600 focus:bg-white transition-colors"
+                        >
+                          <option value="invoice_total">Total Credit Invoiced (window)</option>
+                          <option value="outstanding_balance">Current Outstanding Balance</option>
+                        </select>
+                        <p className="text-[11px] text-gray-400 mt-1">Amount the tier percentage is applied to when displaying the fee.</p>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-4 p-3.5 rounded-2xl bg-black/[0.02] border border-black/10">
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-black uppercase tracking-wider">Count Open Invoices</p>
+                          <p className="text-[11px] text-gray-400 mt-0.5">Include unpaid credit invoices at their current age, so chronic non-payers are not hidden.</p>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={rankingConfig.include_open_invoices}
+                          onClick={() => setRankingConfig((prev) => ({ ...prev, include_open_invoices: !prev.include_open_invoices }))}
+                          className={cn(
+                            "relative w-12 h-6.5 rounded-full shrink-0 transition-colors cursor-pointer",
+                            rankingConfig.include_open_invoices ? "bg-emerald-600" : "bg-zinc-300"
+                          )}
+                        >
+                          <span
+                            className={cn(
+                              "absolute top-0.5 size-5.5 rounded-full bg-white shadow-sm transition-all",
+                              rankingConfig.include_open_invoices ? "left-6" : "left-0.5"
+                            )}
+                          />
+                        </button>
+                      </div>
+                    </div>
+                  </GlassCard>
+
+                  <GlassCard>
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5 pb-4 border-b border-black/5">
+                      <div className="flex items-center gap-3.5">
+                        <div className="p-2.5 rounded-2xl bg-violet-100 text-violet-700">
+                          <Percent className="size-5" />
+                        </div>
+                        <div>
+                          <h3 className="text-lg font-bold text-black">Payment Speed Tiers</h3>
+                          <p className="text-xs text-gray-400">Average days-to-pay thresholds and the external fee percentage each tier attracts.</p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setRankingConfig((prev) => ({ ...prev, tiers: DEFAULT_CUSTOMER_CREDIT_RANKING_CONFIG.tiers.map((t) => ({ ...t })) }))}
+                          className="flex items-center gap-1.5 px-3 py-2 rounded-full glass-card border border-black/5 text-xs font-bold hover:bg-white text-[#505054] transition-colors cursor-pointer"
+                        >
+                          <RotateCcw className="size-3.5" /> Reset Tiers
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRankingConfig((prev) => ({
+                              ...prev,
+                              tiers: [
+                                ...prev.tiers,
+                                {
+                                  id: `tier-${Date.now().toString(36)}`,
+                                  label: "New Tier",
+                                  max_avg_days: 90,
+                                  external_fee_percent: 0,
+                                  tone: "zinc" as RankTierTone,
+                                  description: "",
+                                },
+                              ],
+                            }))
+                          }
+                          className="flex items-center gap-1.5 px-4 py-2 rounded-full bg-black hover:bg-zinc-800 text-white text-xs font-bold active:scale-95 transition-all shadow-md cursor-pointer"
+                        >
+                          <Plus className="size-3.5" /> Add Tier
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col gap-3">
+                      {rankingConfig.tiers.length === 0 ? (
+                        <p className="text-xs text-gray-400 font-medium text-center py-6">No tiers configured. Add at least one tier for ranking to apply.</p>
+                      ) : (
+                        rankingConfig.tiers.map((tier, index) => {
+                          const updateTier = (patch: Partial<CustomerPaymentRankTier>) =>
+                            setRankingConfig((prev) => ({
+                              ...prev,
+                              tiers: prev.tiers.map((t, i) => (i === index ? { ...t, ...patch } : t)),
+                            }))
+                          const isOpenEnded = tier.max_avg_days === null
+                          return (
+                            <div key={tier.id} className="p-3.5 rounded-2xl bg-black/[0.02] border border-black/10">
+                              <div className="grid grid-cols-1 md:grid-cols-[1.4fr_1fr_1fr_1.2fr_auto] gap-3 items-end">
+                                <div>
+                                  <label className="block text-[10px] font-black text-gray-400 uppercase tracking-wider mb-1.5">Tier Label</label>
+                                  <input
+                                    type="text"
+                                    value={tier.label}
+                                    onChange={(e) => updateTier({ label: e.target.value })}
+                                    className="w-full bg-white border border-black/10 rounded-xl px-3 py-2 text-sm font-bold text-black outline-none focus:border-emerald-600 transition-colors"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-black text-gray-400 uppercase tracking-wider mb-1.5">Max Avg Days</label>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    step="1"
+                                    disabled={isOpenEnded}
+                                    value={isOpenEnded ? "" : tier.max_avg_days ?? ""}
+                                    placeholder={isOpenEnded ? "No limit" : "0"}
+                                    onChange={(e) => updateTier({ max_avg_days: e.target.value === "" ? null : Number(e.target.value) })}
+                                    className="w-full bg-white border border-black/10 rounded-xl px-3 py-2 text-sm font-semibold text-black outline-none focus:border-emerald-600 transition-colors font-mono disabled:bg-zinc-100 disabled:text-zinc-400"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-black text-gray-400 uppercase tracking-wider mb-1.5">External Fee %</label>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    step="0.1"
+                                    value={tier.external_fee_percent}
+                                    onChange={(e) => updateTier({ external_fee_percent: e.target.value === "" ? 0 : Number(e.target.value) })}
+                                    className="w-full bg-white border border-black/10 rounded-xl px-3 py-2 text-sm font-semibold text-black outline-none focus:border-emerald-600 transition-colors font-mono"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-black text-gray-400 uppercase tracking-wider mb-1.5">Badge Colour</label>
+                                  <select
+                                    value={tier.tone}
+                                    onChange={(e) => updateTier({ tone: e.target.value as RankTierTone })}
+                                    className="w-full bg-white border border-black/10 rounded-xl px-3 py-2 text-sm font-semibold text-black outline-none focus:border-emerald-600 transition-colors"
+                                  >
+                                    {RANK_TONE_OPTIONS.map((opt) => (
+                                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                    ))}
+                                  </select>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setRankingConfig((prev) => ({ ...prev, tiers: prev.tiers.filter((_, i) => i !== index) }))}
+                                  className="flex items-center justify-center size-9.5 rounded-xl text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition-colors shrink-0 cursor-pointer"
+                                  title="Remove tier"
+                                >
+                                  <Trash2 className="size-4" />
+                                </button>
+                              </div>
+
+                              <div className="flex flex-col sm:flex-row sm:items-center gap-3 mt-3">
+                                <span className={cn("inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border shrink-0", RANK_TONE_CLASSES[tier.tone] || RANK_TONE_CLASSES.zinc)}>
+                                  {tier.label || "Tier"} · {tier.external_fee_percent}%
+                                </span>
+                                <input
+                                  type="text"
+                                  value={tier.description || ""}
+                                  placeholder="Short description shown as a tooltip (optional)"
+                                  onChange={(e) => updateTier({ description: e.target.value })}
+                                  className="flex-1 bg-white border border-black/10 rounded-xl px-3 py-2 text-xs font-medium text-zinc-700 outline-none focus:border-emerald-600 transition-colors"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => updateTier({ max_avg_days: isOpenEnded ? 90 : null })}
+                                  className="text-[11px] font-bold text-sky-700 hover:text-sky-900 whitespace-nowrap cursor-pointer"
+                                >
+                                  {isOpenEnded ? "Set a day limit" : "Make catch-all (no limit)"}
+                                </button>
+                              </div>
+                            </div>
+                          )
+                        })
+                      )}
+                    </div>
+
+                    <p className="text-[11px] text-gray-400 mt-4">
+                      Tiers are evaluated from the lowest threshold upward; the catch-all tier (no day limit) is always applied last.
+                    </p>
+                  </GlassCard>
+                </div>
+              )}
+
               {/* Bottom Action Buttons (for tabs with general form inputs) */}
-              {["general", "rates"].includes(activeTab) && (
+              {["general", "rates", "ranking"].includes(activeTab) && (
                 <div className="flex items-center justify-end gap-2.5 pt-2">
                   <button
                     onClick={handleDiscardChanges}
