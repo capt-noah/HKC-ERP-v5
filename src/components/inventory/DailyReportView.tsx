@@ -46,7 +46,7 @@ function SupplierStockSheet({ group }: { group: SupplierStockGroup }) {
           <table className="w-full min-w-[420px] table-fixed text-left text-zinc-900">
             <caption className="caption-top border-b border-zinc-100 px-3 py-2.5 text-left text-xs font-bold">
               {section.warehouse}
-              <span className="ml-2 rounded-full border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[10px] font-semibold text-zinc-600">Balance in {section.unit}</span>
+              <span className="ml-2 rounded-full border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[10px] font-semibold text-zinc-600">Unit: {section.unit}</span>
             </caption>
             <colgroup>
               {["8%", "35%", "19%", "19%", "19%"].map((width, index) => <col key={index} style={{ width }} />)}
@@ -63,9 +63,9 @@ function SupplierStockSheet({ group }: { group: SupplierStockGroup }) {
                 <tr key={row.id} className={sheetRow}>
                   <td className={cn(sheetNumber, "text-zinc-400")}>{index + 1}</td>
                   <th scope="row" className={cn(sheetCell, "text-left font-bold")}>{row.item}</th>
-                  <td className={sheetNumber}>{reportStockQuantity(row.opening, row.openingUnit)}</td>
-                  <td className={cn(sheetNumber, "font-bold text-rose-700")}>{reportStockQuantity(row.sold, row.openingUnit)}</td>
-                  <td className={cn(sheetNumber, "font-bold")}>{row.balance === 0 ? "–" : reportQty(row.balance)}</td>
+                  <td className={sheetNumber}>{reportStockQuantity(row.opening, row.unit)}</td>
+                  <td className={cn(sheetNumber, "font-bold text-rose-700")}>{reportStockQuantity(row.sold, row.unit)}</td>
+                  <td className={cn(sheetNumber, "font-bold")}>{reportStockQuantity(row.balance, row.unit)}</td>
                 </tr>
               ))}
             </tbody>

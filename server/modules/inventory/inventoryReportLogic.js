@@ -872,7 +872,7 @@ export async function getDailySalesReport(user) {
 export async function getSupplierStockReport(user) {
   const [warehouses, [products], [batches], [suppliers], [movements]] = await Promise.all([
     getAllWarehouses(),
-    pool.query("SELECT id, name, unit, warehouse_id, batch_no, quantity, quantity_per_pack, supplier_id, supplier_name FROM pharma_products"),
+    pool.query("SELECT id, name, unit, warehouse_id, batch_no, quantity, supplier_id, supplier_name FROM pharma_products"),
     pool.query("SELECT id, product_id, warehouse_id, batch_no, quantity, qa_status FROM pharma_product_batches"),
     pool.query("SELECT id, name FROM suppliers"),
     pool.query(`
@@ -970,17 +970,15 @@ export async function getSupplierStockReport(user) {
     const groupKey = supplierNameKey(supplierName)
     const group = groups.get(groupKey) || { supplierName, rows: new Map() }
     groups.set(groupKey, group)
-    const pack = Number(product.quantity_per_pack || 1)
-    const unit = pack > 1 ? "Cart" : product.unit || "Unit"
+    const unit = product.unit || "Unit"
     const rowKey = JSON.stringify([product.id, warehouse.canonicalKey, unit])
     const row = group.rows.get(rowKey) || {
       id: rowKey, item: product.name, warehouse: warehouse.warehouseCode, unit,
-      openingUnit: product.unit || "Unit", opening: 0, sold: 0, balance: 0,
+      opening: 0, sold: 0, balance: 0,
     }
-    const divisor = Math.max(1, pack)
     row.opening = row.opening === null || !lot.intake ? null : row.opening + lot.intake.qty
     row.sold += lot.sold
-    row.balance += lot.balance / divisor
+    row.balance += lot.balance
     group.rows.set(rowKey, row)
   }
 
