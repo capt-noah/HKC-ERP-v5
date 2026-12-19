@@ -37,10 +37,9 @@ export function CustomerCreditStatus({ customerId, customerName }: { customerId?
     <span className="mt-1.5 block min-w-0 text-xs font-medium text-zinc-600">
       <span className="flex items-center gap-1.5 overflow-x-auto whitespace-nowrap">
         <span className={`shrink-0 rounded-full border px-2 py-0.5 font-bold ${RANK_TONE_CLASSES[status.tier.tone]}`}>{status.tier.label}</span>
-        {customerId && (
-          <span className="text-[11px] font-semibold tabular-nums">
-            ETB {formatCredit.format(status.outstandingCredit)} open
-            {status.overdueCredit > 0 && <span className="text-rose-700"> · {formatCredit.format(status.overdueCredit)} overdue</span>}
+        {customerId && status.overdueCredit > 0 && (
+          <span className="text-[11px] font-semibold tabular-nums text-rose-700">
+            ETB {formatCredit.format(status.overdueCredit)} overdue
           </span>
         )}
       </span>

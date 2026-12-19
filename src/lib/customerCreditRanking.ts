@@ -43,7 +43,6 @@ export interface CustomerPaymentRankMetrics {
   settled_invoice_count: number
   open_invoice_count: number
   overdue_invoice_count: number
-  outstandingCredit: number
   overdueCredit: number
   on_time_rate: number | null
 }
@@ -85,7 +84,7 @@ export function computeCustomerPaymentRankings({ customers, invoices, payments, 
 
   const history = new Map<string, {
     onTime: number; settled: number; open: number; overdue: number; serious: boolean; days: number
-    outstandingCents: number; overdueCents: number
+    overdueCents: number
   }>()
   for (const copies of groups.values()) {
     const invoice = copies.find((copy) => key(copy.id) === `inv-si-${key(copy.fs_no || copy.sales_issue_id)}`) ?? copies[0]
@@ -108,11 +107,9 @@ export function computeCustomerPaymentRankings({ customers, invoices, payments, 
     const settled = ordered.find((receipt) => (paid += receipt.cents) >= total)
     const sample = history.get(id) ?? {
       onTime: 0, settled: 0, open: 0, overdue: 0, serious: false, days: 0,
-      outstandingCents: 0, overdueCents: 0,
+      overdueCents: 0,
     }
-    const outstanding = Math.max(0, total - paid)
-    sample.outstandingCents += outstanding
-    if (due >= issued && today > due) sample.overdueCents += outstanding
+    if (due >= issued && today > due) sample.overdueCents += Math.max(0, total - paid)
     history.set(id, sample)
 
     if (issued < cutoff || !(due >= issued)) continue
@@ -139,7 +136,6 @@ export function computeCustomerPaymentRankings({ customers, invoices, payments, 
       avg_days_to_pay: avg, weighted_avg_days_to_pay: null,
       settled_invoice_count: sample?.settled ?? 0, open_invoice_count: sample?.open ?? 0,
       overdue_invoice_count: sample?.overdue ?? 0, on_time_rate: rate,
-      outstandingCredit: (sample?.outstandingCents ?? 0) / 100,
       overdueCredit: (sample?.overdueCents ?? 0) / 100,
     }
   })
