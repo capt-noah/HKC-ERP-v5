@@ -979,7 +979,7 @@ export async function getSupplierStockReport(user) {
     }
     const divisor = Math.max(1, pack)
     row.opening = row.opening === null || !lot.intake ? null : row.opening + lot.intake.qty
-    row.sold += lot.sold / divisor
+    row.sold += lot.sold
     row.balance += lot.balance / divisor
     group.rows.set(rowKey, row)
   }

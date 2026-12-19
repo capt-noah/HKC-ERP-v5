@@ -5,7 +5,7 @@ import type {
   SupplierStockReport,
   TransactionCategory,
 } from "./dailyReportApi"
-import { dailySalesColumns, groupDailySalesByCustomer, reportDate, reportInitialStock, reportQty, supplierStockColumns, supplierStockPeriodNote, supplierStockSections } from "./dailySalesReport"
+import { dailySalesColumns, groupDailySalesByCustomer, reportDate, reportStockQuantity, reportQty, supplierStockColumns, supplierStockPeriodNote, supplierStockSections } from "./dailySalesReport"
 
 const recordColors = {
   dark: rgb(0.08, 0.09, 0.11),
@@ -332,7 +332,7 @@ export async function exportSupplierStockReportPdf(report: SupplierStockReport, 
         { text: `Supplier Stock Report - ${group.supplierName}`, align: "center", bold: true },
       ], [525], font, bold, 15)
       const unit = prepareSheetRow([
-        { text: `${section.warehouse} | Sold & Balance in ${section.unit} | As of ${reportDate(report.asOf)}` },
+        { text: `${section.warehouse} | Balance in ${section.unit} | As of ${reportDate(report.asOf)}` },
       ], [525], font, bold, 10)
       const note = prepareSheetRow([{ text: supplierStockPeriodNote }], [525], font, bold, 9)
       const headingHeight = title.height + unit.height + note.height + header.height
@@ -347,8 +347,8 @@ export async function exportSupplierStockReportPdf(report: SupplierStockReport, 
       const lines = section.rows.map((row, index) => prepareSheetRow([
           { text: String(index + 1), align: "right" },
           { text: row.item },
-          { text: reportInitialStock(row.opening, row.openingUnit), align: "right" },
-          { text: reportQty(row.sold), align: "right", bold: true, color: soldInk },
+          { text: reportStockQuantity(row.opening, row.openingUnit), align: "right" },
+          { text: reportStockQuantity(row.sold, row.openingUnit), align: "right", bold: true, color: soldInk },
           { text: row.balance === 0 ? "-" : reportQty(row.balance), align: "right", bold: true },
       ], columns, font, bold, 11))
       if (top - headingHeight - (lines[0]?.height ?? 0) < 35) {

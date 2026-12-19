@@ -2,7 +2,7 @@ import type { DailySalesRow, SupplierStockRow } from "./dailyReportApi"
 
 export const supplierStockColumns = ["", "Item", "Initial Stock", "Sold", "Balance"]
 export const dailySalesColumns = ["Date of sales", "Item name", "QTY", "UOM", "Cart", "Unit Price", "Total", "Pay amnt", "Customer", "FS Number", "Remark"]
-export const supplierStockPeriodNote = "Initial Stock uses the recorded item unit. Sold and Balance use the section unit. A dash in Initial Stock indicates missing intake history."
+export const supplierStockPeriodNote = "Initial Stock and Sold use the recorded item unit. Balance uses the section unit. A dash in Initial Stock indicates missing intake history."
 
 export function reportDate(date: string): string {
   const [year, month, day] = date.split("-")
@@ -43,6 +43,6 @@ export function groupDailySalesByCustomer(rows: DailySalesRow[]) {
   return [...groups.values()]
 }
 
-export function reportInitialStock(value: number | null, unit?: string) {
+export function reportStockQuantity(value: number | null, unit?: string) {
   return value === null ? "–" : [reportQty(value), unit].filter(Boolean).join(" ")
 }
