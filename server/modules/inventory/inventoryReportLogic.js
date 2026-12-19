@@ -973,9 +973,12 @@ export async function getSupplierStockReport(user) {
     const pack = Number(product.quantity_per_pack || 1)
     const unit = pack > 1 ? "Cart" : product.unit || "Unit"
     const rowKey = JSON.stringify([product.id, warehouse.canonicalKey, unit])
-    const row = group.rows.get(rowKey) || { id: rowKey, item: product.name, warehouse: warehouse.warehouseCode, unit, opening: 0, sold: 0, balance: 0 }
+    const row = group.rows.get(rowKey) || {
+      id: rowKey, item: product.name, warehouse: warehouse.warehouseCode, unit,
+      openingUnit: product.unit || "Unit", opening: 0, sold: 0, balance: 0,
+    }
     const divisor = Math.max(1, pack)
-    row.opening = row.opening === null || !lot.intake ? null : row.opening + lot.intake.qty / divisor
+    row.opening = row.opening === null || !lot.intake ? null : row.opening + lot.intake.qty
     row.sold += lot.sold / divisor
     row.balance += lot.balance / divisor
     group.rows.set(rowKey, row)

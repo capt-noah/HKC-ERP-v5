@@ -182,6 +182,7 @@ export interface SupplierStockRow {
   item: string
   warehouse: string
   unit: string
+  openingUnit?: string
   opening: number | null
   sold: number
   balance: number

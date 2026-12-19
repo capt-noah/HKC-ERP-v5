@@ -3,7 +3,7 @@ import type { CompanySettings, Invoice, Payment } from "./financeStore"
 const tiers = {
   onTime: { label: "Reliable", description: "Usually settles credit invoices on time.", tone: "emerald" },
   mixed: { label: "Mixed payment history", description: "Some invoices have been paid late.", tone: "amber" },
-  overdue: { label: "High risk", description: "Repeated or seriously overdue payments. Review before extending credit.", tone: "rose" },
+  overdue: { label: "High risk", description: "Review overdue credit before extending terms.", tone: "rose" },
   limited: { label: "Limited history", description: "Too few credit invoices to assess payment patterns.", tone: "zinc" },
 } as const
 
@@ -43,6 +43,8 @@ export interface CustomerPaymentRankMetrics {
   settled_invoice_count: number
   open_invoice_count: number
   overdue_invoice_count: number
+  outstandingCredit: number
+  overdueCredit: number
   on_time_rate: number | null
 }
 
@@ -81,13 +83,16 @@ export function computeCustomerPaymentRankings({ customers, invoices, payments, 
     }
   }
 
-  const history = new Map<string, { onTime: number; settled: number; open: number; overdue: number; serious: boolean; days: number }>()
+  const history = new Map<string, {
+    onTime: number; settled: number; open: number; overdue: number; serious: boolean; days: number
+    outstandingCents: number; overdueCents: number
+  }>()
   for (const copies of groups.values()) {
     const invoice = copies.find((copy) => key(copy.id) === `inv-si-${key(copy.fs_no || copy.sales_issue_id)}`) ?? copies[0]
     const issued = dateDay(invoice.issue_date)
     const due = effectiveDueDay(invoice)
     const total = Math.round(Number(invoice.net_receivable ?? invoice.total_amount ?? invoice.total) * 100)
-    if (!(issued >= cutoff && issued <= today && due >= issued && total > 0)) continue
+    if (!(issued <= today && total > 0)) continue
     const matchingNames = names.get(key(invoice.customer_name))
     const id = key(invoice.customer_id || (matchingNames?.length === 1 ? matchingNames[0] : undefined))
     if (!id) continue
@@ -101,7 +106,16 @@ export function computeCustomerPaymentRankings({ customers, invoices, payments, 
       .filter((receipt) => receipt.day >= issued && receipt.day <= today).sort((a, b) => a.day - b.day)
     let paid = 0
     const settled = ordered.find((receipt) => (paid += receipt.cents) >= total)
-    const sample = history.get(id) ?? { onTime: 0, settled: 0, open: 0, overdue: 0, serious: false, days: 0 }
+    const sample = history.get(id) ?? {
+      onTime: 0, settled: 0, open: 0, overdue: 0, serious: false, days: 0,
+      outstandingCents: 0, overdueCents: 0,
+    }
+    const outstanding = Math.max(0, total - paid)
+    sample.outstandingCents += outstanding
+    if (due >= issued && today > due) sample.overdueCents += outstanding
+    history.set(id, sample)
+
+    if (issued < cutoff || !(due >= issued)) continue
     if (settled) {
       sample.settled++
       sample.days += settled.day - issued
@@ -111,7 +125,6 @@ export function computeCustomerPaymentRankings({ customers, invoices, payments, 
       if (today > due) sample.overdue++
       if (today - due > 30) sample.serious = true
     }
-    history.set(id, sample)
   }
 
   const results = customers.map((customer): CustomerPaymentRankMetrics => {
@@ -126,6 +139,8 @@ export function computeCustomerPaymentRankings({ customers, invoices, payments, 
       avg_days_to_pay: avg, weighted_avg_days_to_pay: null,
       settled_invoice_count: sample?.settled ?? 0, open_invoice_count: sample?.open ?? 0,
       overdue_invoice_count: sample?.overdue ?? 0, on_time_rate: rate,
+      outstandingCredit: (sample?.outstandingCents ?? 0) / 100,
+      overdueCredit: (sample?.overdueCents ?? 0) / 100,
     }
   })
   results.filter((result) => result.rated).sort((a, b) => (b.on_time_rate ?? 0) - (a.on_time_rate ?? 0)
