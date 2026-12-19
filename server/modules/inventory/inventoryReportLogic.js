@@ -875,7 +875,7 @@ export async function getSupplierStockReport(user) {
     pool.query("SELECT id, product_id, warehouse_id, batch_no, quantity, qa_status FROM pharma_product_batches"),
     pool.query("SELECT id, name FROM suppliers"),
     pool.query(`
-      SELECT sm.product_id, sm.warehouse_id, sm.batch_no, sm.source_batch_id, sm.movement_type,
+      SELECT sm.id, sm.product_id, sm.warehouse_id, sm.batch_no, sm.source_batch_id, sm.movement_type,
         sm.quantity, sm.party, sm.notes, sm.reference_type, sm.created_at,
         EXISTS (
           SELECT 1 FROM sales_issues issue
@@ -947,9 +947,12 @@ export async function getSupplierStockReport(user) {
     const qty = Math.abs(Number(movement.quantity || 0))
     const kind = String(movement.movement_type).toUpperCase()
     if (category === "SOLD" && movement.posted_sale && String(movement.reference_type).toUpperCase() === "SALES_ISSUE") lot.sold += qty
-    if (["RECEIPT", "INBOUND", "ENTRY", "OPENING_BALANCE"].includes(kind)) {
-      const date = String(movement.created_at || "")
-      if (qty > 0 && (!lot.intake || date < lot.intake.date)) lot.intake = { date, qty }
+    const supplierReceipt = ["RECEIPT", "INBOUND", "ENTRY", "OPENING_BALANCE"].includes(kind)
+    if ((supplierReceipt || kind === "TRANSFER_IN") && qty > 0) {
+      const order = String(movement.created_at || "") + ":" + movement.id
+      if (!lot.intake || order < lot.intake.order) lot.intake = { order, qty }
+    }
+    if (supplierReceipt) {
       const supplier = registeredSuppliers.get(supplierNameKey(movement.party)) || recordedReceiptSupplier(movement)
       if (supplier) lot.receiptSuppliers.add(supplierNameKey(supplier))
       if (supplier && !registeredSuppliers.has(supplierNameKey(supplier))) registeredSuppliers.set(supplierNameKey(supplier), supplier)

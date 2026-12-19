@@ -338,14 +338,21 @@ export default function SalesOrders() {
         || expiryKey(a.expiry).localeCompare(expiryKey(b.expiry)) || batchKey(a).localeCompare(batchKey(b)))
   }
 
-  const batchAvailable = (batch: BatchInfo) => batch.status === "Released" && Number(batch.qty) > 0
+  const batchAvailable = (batch: BatchInfo) => batch.status === "Released" && Number.isFinite(Number(batch.qty)) && Number(batch.qty) > 0
     && expiryKey(batch.expiry) >= getLocalDateString()
 
   const warehouseAvailable = (product: Product | undefined, warehouse: string) => {
     if (!product) return 0
     if (!isWH1(warehouse)) return getBatchOptions(product, warehouse).filter(batchAvailable).reduce((sum, batch) => sum + Number(batch.qty), 0)
-    return Number(product.stockBreakdown?.find((stock) => matchesWarehouse(stock.warehouse, warehouse))?.qty
+    const bulkQuantity = Number(product.stockBreakdown?.find((stock) => matchesWarehouse(stock.warehouse, warehouse))?.qty
       ?? (matchesWarehouse(product.warehouse, warehouse) ? product.quantity : 0))
+    return Number.isFinite(bulkQuantity) ? Math.max(0, bulkQuantity) : 0
+  }
+
+  const productOptionLabel = (product: Product, warehouse: string) => {
+    const available = warehouseAvailable(product, warehouse)
+    const label = [product.name, product.sku].filter(Boolean).join(" · ")
+    return available > 0 ? `${label} (${available} available)` : `${label} (Out of stock)`
   }
 
   const getProductsForWarehouse = (warehouse: string) => products.filter((product) =>
@@ -2107,7 +2114,7 @@ export default function SalesOrders() {
                                     >
                                       <option value="">Select item</option>
                                       {scopedProducts.map((prod) => (
-                                        <option key={prod.id} value={prod.id} disabled={warehouseAvailable(prod, itemWh) <= 0}>{prod.name} · {prod.sku}{warehouseAvailable(prod, itemWh) <= 0 ? " (Unavailable)" : ""}</option>
+                                        <option key={prod.id} value={prod.id} disabled={warehouseAvailable(prod, itemWh) <= 0}>{productOptionLabel(prod, itemWh)}</option>
                                       ))}
                                     </select>
                                     <div className="mt-1 flex flex-col gap-0.5 text-[10px]">
@@ -2739,7 +2746,7 @@ export default function SalesOrders() {
                             >
                               <option value="">Select item</option>
                               {scopedProducts.map((prod) => (
-                                <option key={prod.id} value={prod.id} disabled={warehouseAvailable(prod, itemWh) <= 0}>{prod.name} · {prod.sku}{warehouseAvailable(prod, itemWh) <= 0 ? " (Unavailable)" : ""}</option>
+                                <option key={prod.id} value={prod.id} disabled={warehouseAvailable(prod, itemWh) <= 0}>{productOptionLabel(prod, itemWh)}</option>
                               ))}
                             </select>
                             <div className="mt-1 flex flex-col gap-0.5 text-[10px]">

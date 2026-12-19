@@ -80,10 +80,14 @@ export function getImportWarehouseProducts(products: Product[]): Product[] {
 
 export function groupRegulatoryProducts(products: Product[]) {
   const groups = new Map<string, { name: string; members: Product[] }>()
+  const seen = new Set<string>()
   for (const product of getImportWarehouseProducts(products)) {
+    if (seen.has(product.id)) continue
+    seen.add(product.id)
     const normalized = product.name.normalize("NFKC").toUpperCase().replace(/[^\p{L}\p{N}%]+/gu, " ").trim()
-    const alias = /^(ASHINERO|ASHIENRO) BH$/.test(normalized) ? "ASHIENRO BH"
-      : /^(ASHINERO|ASHIENRO) 10%( ORAL)?$/.test(normalized) ? "ASHIENRO 10%" : null
+    const aliasKey = normalized.replace(/ /g, "")
+    const alias = /^(ASHINERO|ASHIENRO)BH$/.test(aliasKey) ? "ASHIENRO BH"
+      : /^(ASHINERO|ASHIENRO)(10%|%10)(ORAL)?$/.test(aliasKey) ? "ASHIENRO 10%" : null
     const groupKey = alias || normalized || product.id
     const group = groups.get(groupKey) ?? { name: alias || product.name, members: [] }
     group.members.push(product)
@@ -107,7 +111,7 @@ function regulatoryIntakes(products: Product[], salesIssues: SalesIssue[]) {
         || (matching.length === 1 ? matching[0] : undefined)
       return {
         product, batchNo: receipt.batchNo || batch?.batchNo || product.batch || "",
-        date: receipt.intakeDate || receipt.date || "",
+        date: receipt.intakeDate || receipt.createdAt?.slice(0, 10) || "",
         mfgDate: receipt.mfgDate || batch?.mfgDate || product.manufacturingDate || "",
         expiryDate: receipt.expiryDate || batch?.expiry || product.expiry || "",
         quantity: Number(receipt.qtyReceived), voucher: receipt.voucherNo,
