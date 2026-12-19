@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react"
 import { loadResource } from "@/lib/apiPersistence"
-import { computeCustomerPaymentRankings, RANK_TONE_CLASSES, resolveCreditRankingConfig } from "@/lib/customerCreditRanking"
-import type { CompanySettings, Invoice, Payment } from "@/lib/financeStore"
+import { computeCustomerPaymentRankings, RANK_TONE_CLASSES } from "@/lib/customerCreditRanking"
+import type { Invoice, Payment } from "@/lib/financeStore"
 
 export function CustomerCreditStatus({ customerId, customerName }: { customerId?: string | null; customerName?: string }) {
-  const [history, setHistory] = useState<{ invoices: Invoice[]; payments: Payment[]; enabled: boolean }>()
+  const [history, setHistory] = useState<{ invoices: Invoice[]; payments: Payment[] }>()
   const [failed, setFailed] = useState(false)
   const hasCustomer = Boolean(customerId || customerName?.trim())
 
@@ -15,22 +15,21 @@ export function CustomerCreditStatus({ customerId, customerName }: { customerId?
     Promise.all([
       loadResource<Invoice>("invoices"),
       loadResource<Payment>("payments"),
-      loadResource<CompanySettings>("company_settings"),
-    ]).then(([invoices, payments, settings]) => {
-      if (active) setHistory({ invoices, payments, enabled: resolveCreditRankingConfig(settings[0]).enabled })
+    ]).then(([invoices, payments]) => {
+      if (active) setHistory({ invoices, payments })
     }).catch(() => {
       if (active) setFailed(true)
     })
     return () => { active = false }
   }, [hasCustomer])
 
-  if (!hasCustomer || history?.enabled === false) return null
+  if (!hasCustomer) return null
   if (failed || !history) {
     return <span role="status" className="mt-1.5 block text-xs text-zinc-500">{failed ? "Payment history unavailable." : "Loading payment history…"}</span>
   }
 
   const customers = customerId ? [{ id: customerId, name: customerName || "" }] : [{ id: "unregistered", name: "" }]
-  const [status] = computeCustomerPaymentRankings({ ...history, customers, config: { enabled: history.enabled } })
+  const [status] = computeCustomerPaymentRankings({ ...history, customers, config: { enabled: true } })
   if (!status) return null
   return (
     <span className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium text-zinc-600">

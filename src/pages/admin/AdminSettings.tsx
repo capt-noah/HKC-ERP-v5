@@ -752,7 +752,7 @@ export default function AdminSettings() {
                   <h3 className="mb-3 text-sm font-bold">Customer Credit Payment Ranking</h3>
                   <label className="flex items-center gap-2 text-xs font-semibold">
                     <input type="checkbox" checked={rankingConfig.enabled} onChange={(event) => setRankingConfig({ enabled: event.target.checked })} />
-                    Show payment history in the registry and credit sales forms
+                    Show payment history in the customer registry
                   </label>
                   <p className="mt-3 text-xs text-zinc-600">Ranks use 12 months of payment history. Three assessable invoices are required unless an unpaid invoice is more than 30 days overdue.</p>
                 </GlassCard>

@@ -15,7 +15,7 @@ import {
   type SupplierStockGroup,
   type SupplierStockReport,
 } from "@/lib/dailyReportApi"
-import { dailySalesColumns, reportDate, reportQty, supplierStockColumns, supplierStockPeriodNote, supplierStockSections } from "@/lib/dailySalesReport"
+import { dailySalesColumns, groupDailySalesByCustomer, reportDate, reportQty, supplierStockColumns, supplierStockPeriodNote, supplierStockSections } from "@/lib/dailySalesReport"
 import { getLocalDateString } from "@/lib/dateUtils"
 import { exportDailyReportPdf, exportSupplierStockReportPdf, exportSingleTransactionPdf } from "@/lib/pdfReportExport"
 import { cn } from "@/lib/utils"
@@ -88,26 +88,39 @@ function DailySheet({ day }: { day: DailySalesDay }) {
             {dailySalesColumns.map((label, index) => <th key={label} scope="col" className={cn("px-3 py-2", [2, 4, 5, 6, 7].includes(index) && "text-right")}>{label}</th>)}
           </tr>
         </thead>
-        <tbody>
-          {day.rows.map((row) => (
-            <tr key={row.id} className={sheetRow}>
-              <td className={cn(sheetCell, "whitespace-nowrap font-mono text-zinc-600")}>{reportDate(row.date)}</td>
-              <th scope="row" className={cn(sheetCell, "text-left")}>{row.itemName}</th>
-              <td className={sheetNumber}>{reportQty(row.qty)}</td>
-              <td className={sheetCell}>{row.uom}</td>
-              <td className={cn(sheetNumber, "whitespace-nowrap")}>{row.cartons > 0 ? `${reportQty(row.cartons)} Cart` : "–"}</td>
-              <td className={sheetNumber}>{formatMoney(row.unitPrice)}</td>
-              <td className={cn(sheetNumber, "font-bold")}>{formatMoney(row.total)}</td>
-              <td className={sheetNumber}>{row.payAmount > 0 ? formatMoney(row.payAmount) : "–"}</td>
-              <td className={sheetCell}>{row.customer}</td>
-              <td className={cn(sheetCell, "break-words font-mono text-zinc-600")}>{row.fsNumber}</td>
-              <td className={cn(sheetCell, "break-words text-zinc-600")}>{row.remark}</td>
+        {groupDailySalesByCustomer(day.rows).map((group) => (
+          <tbody key={group.key}>
+            <tr className="border-y border-emerald-700 bg-emerald-600 text-white">
+              <th colSpan={dailySalesColumns.length} scope="rowgroup" className="px-3 py-2 text-left text-xs font-extrabold">{group.customer}</th>
             </tr>
-          ))}
-        </tbody>
+              {group.rows.map((row) => (
+                <tr key={row.id} className={sheetRow}>
+                  <td className={cn(sheetCell, "whitespace-nowrap font-mono text-zinc-600")}>{reportDate(row.date)}</td>
+                  <th scope="row" className={cn(sheetCell, "text-left")}>{row.itemName}</th>
+                  <td className={sheetNumber}>{reportQty(row.qty)}</td>
+                  <td className={sheetCell}>{row.uom}</td>
+                  <td className={cn(sheetNumber, "whitespace-nowrap")}>{row.cartons > 0 ? `${reportQty(row.cartons)} Cart` : "–"}</td>
+                  <td className={sheetNumber}>{formatMoney(row.unitPrice)}</td>
+                  <td className={cn(sheetNumber, "font-bold")}>{formatMoney(row.total)}</td>
+                  <td className={sheetNumber}>{row.payAmount > 0 ? formatMoney(row.payAmount) : "–"}</td>
+                  <td className={sheetCell}>{row.customer}</td>
+                  <td className={cn(sheetCell, "break-words font-mono text-zinc-600")}>{row.fsNumber}</td>
+                  <td className={cn(sheetCell, "break-words text-zinc-600")}>{row.remark}</td>
+                </tr>
+              ))}
+            <tr className="border-t border-zinc-200 bg-zinc-50 font-bold">
+              <th colSpan={4} scope="row" className={cn(sheetCell, "text-right")}>Customer subtotal</th>
+              <td className={sheetNumber}>{reportQty(group.totalCartons)}</td>
+              <td />
+              <td className={cn(sheetNumber, "text-red-700")}>{formatMoney(group.totalAmount)}</td>
+              <td className={cn(sheetNumber, "text-emerald-700")}>{formatMoney(group.totalPaid)}</td>
+              <td colSpan={3} />
+            </tr>
+          </tbody>
+        ))}
         <tfoot className="border-t border-zinc-200 bg-zinc-50">
           <tr className="font-bold">
-            <th colSpan={4} scope="row" className={cn(sheetCell, "text-right")}>Subtotal</th>
+            <th colSpan={4} scope="row" className={cn(sheetCell, "text-right")}>Daily total</th>
             <td className={sheetNumber}>{reportQty(day.totalCartons)}</td>
             <td className={sheetCell} />
             <td className={cn(sheetNumber, "text-red-700")}>{formatMoney(day.totalAmount)}</td>

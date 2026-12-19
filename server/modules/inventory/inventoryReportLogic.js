@@ -796,7 +796,7 @@ export async function getDailySalesReport(user) {
     pool.query(`
       SELECT line.id, line.sales_issue_id, line.item_name, line.quantity, line.unit_price,
         line.total_price, line.amount, issue.sale_date, issue.created_at, issue.warehouse_id,
-        issue.fs_no, issue.reference_no, issue.customer_name, issue.payment_type,
+        issue.fs_no, issue.reference_no, issue.customer_id, issue.customer_name, issue.payment_type,
         issue.amount_paid, issue.net_receivable, issue.total_amount,
         COALESCE(pharma.name, commodity.name) AS product_name,
         COALESCE(pharma.unit, commodity.unit) AS unit, pharma.quantity_per_pack
@@ -855,6 +855,7 @@ export async function getDailySalesReport(user) {
         total: totals[index] / 100,
         payAmount: (nextAllocated - allocated) / 100,
         customer: line.customer_name || "",
+        customerId: line.customer_id || undefined,
         fsNumber: line.fs_no || line.sales_issue_id,
         remark: line.reference_no === line.fs_no ? "" : line.reference_no || "",
       })

@@ -164,6 +164,7 @@ export interface DailySalesRow {
   total: number
   payAmount: number
   customer: string
+  customerId?: string
   fsNumber: string
   remark: string
 }

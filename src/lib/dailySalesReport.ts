@@ -1,4 +1,4 @@
-import type { SupplierStockRow } from "./dailyReportApi"
+import type { DailySalesRow, SupplierStockRow } from "./dailyReportApi"
 
 export const supplierStockColumns = ["", "Item", "Initial Stock", "Sold", "Balance"]
 export const dailySalesColumns = ["Date of sales", "Item name", "QTY", "UOM", "Cart", "Unit Price", "Total", "Pay amnt", "Customer", "FS Number", "Remark"]
@@ -22,4 +22,23 @@ export function supplierStockSections(rows: SupplierStockRow[]) {
     sections.set(key, section)
   }
   return [...sections.values()]
+}
+
+export function groupDailySalesByCustomer(rows: DailySalesRow[]) {
+  const groups = new Map<string, { key: string; customer: string; rows: DailySalesRow[]; totalCartons: number; totalAmount: number; totalPaid: number }>()
+  const add = (total: number, value: number) => (Math.round(total * 100) + Math.round(value * 100)) / 100
+  for (const row of rows) {
+    const name = row.customer.trim()
+    const key = row.customerId ? `customer:${row.customerId}` : `name:${name.toLowerCase().replace(/\s+/g, " ") || row.fsNumber || row.id}`
+    const group = groups.get(key) ?? {
+      key, customer: name || "Customer not recorded", rows: [],
+      totalCartons: 0, totalAmount: 0, totalPaid: 0,
+    }
+    group.rows.push(row)
+    group.totalCartons = add(group.totalCartons, row.cartons)
+    group.totalAmount = add(group.totalAmount, row.total)
+    group.totalPaid = add(group.totalPaid, row.payAmount)
+    groups.set(key, group)
+  }
+  return [...groups.values()]
 }

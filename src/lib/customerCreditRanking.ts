@@ -1,9 +1,9 @@
 import type { CompanySettings, Invoice, Payment } from "./financeStore"
 
 const tiers = {
-  onTime: { label: "Pays on time", description: "Usually settles credit invoices on time.", tone: "emerald" },
+  onTime: { label: "Reliable", description: "Usually settles credit invoices on time.", tone: "emerald" },
   mixed: { label: "Mixed payment history", description: "Some invoices have been paid late.", tone: "amber" },
-  overdue: { label: "Frequently overdue", description: "Review outstanding balances before extending credit.", tone: "rose" },
+  overdue: { label: "High risk", description: "Repeated or seriously overdue payments. Review before extending credit.", tone: "rose" },
   limited: { label: "Limited history", description: "Too few credit invoices to assess payment patterns.", tone: "zinc" },
 } as const
 

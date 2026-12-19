@@ -243,7 +243,8 @@ app.use((req, res, next) => {
   const indexPath = path.join(distPath, "index.html")
   if (fs.existsSync(indexPath)) {
     res.setHeader("Content-Type", "text/html; charset=utf-8")
-    res.sendFile(indexPath)
+    res.setHeader("Cache-Control", "no-cache, must-revalidate")
+    res.sendFile(indexPath, { cacheControl: false })
   } else {
     res.status(200).send("HKC ERP API is running. Run 'npm run build' to generate frontend assets.")
   }

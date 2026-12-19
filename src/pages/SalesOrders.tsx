@@ -204,6 +204,7 @@ export default function SalesOrders() {
 
   // Modals
   const [isNewOrderOpen, setIsNewOrderOpen] = useState(false)
+  const [orderStockCheck, setOrderStockCheck] = useState<"loading" | "ready" | "error">("loading")
   const [isEditOrderOpen, setIsEditOrderOpen] = useState(false)
   const [editingOrder, setEditingOrder] = useState<SalesOrder | null>(null)
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false)
@@ -375,6 +376,12 @@ export default function SalesOrders() {
     }
   }
 
+  const refreshOrderStock = async () => {
+    setOrderStockCheck("loading")
+    const refreshed = await erp.loadInventoryData(true)
+    setOrderStockCheck(refreshed ? "ready" : "error")
+  }
+
   const handleOpenNewOrderModal = () => {
     const defaultWh = permittedWarehouses[0]?.code || permittedWarehouses[0]?.id || "WH2-VET-ALEM"
     const targetWh = (soWhFilter !== "ALL" && permittedWarehouses.some(pw => matchesWarehouse(pw.id, soWhFilter) || matchesWarehouse(pw.code, soWhFilter)))
@@ -397,12 +404,13 @@ export default function SalesOrders() {
     setIsNewlyUploadedTradeLicense(false)
 
     setOrderItems([makeOrderLine(targetWh)])
-    void erp.loadInventoryData(true)
+    void refreshOrderStock()
     setIsNewOrderOpen(true)
   }
 
   // Item Row Handlers for New/Edit Order
   const handleOrderItemChange = (index: number, field: keyof SalesOrderItem, value: any, isEditing = false) => {
+    if (!isEditing && orderStockCheck !== "ready" && (field === "productId" || field === "batch_no")) return
     const setter = isEditing ? setEditingOrderItems : setOrderItems
     setter((prev) => {
       const next = [...prev]
@@ -1616,12 +1624,10 @@ export default function SalesOrders() {
                           ))}
                       </div>
                     )}
-                  </div>
-                  {newPaymentType === "Credit" && (
-                    <div className="md:col-span-full">
+                    {newPaymentType === "Credit" && (
                       <CustomerCreditStatus customerId={newCustomerId} customerName={customerSearchInput} />
-                    </div>
-                  )}
+                    )}
+                  </div>
                   {(() => {
                     const isWh1Order = isWH1(newWarehouse, warehouses)
                     return (
@@ -2109,14 +2115,28 @@ export default function SalesOrders() {
                                   <td className="p-2 align-top">
                                     <select
                                       value={item.productId}
+                                      aria-label="Product item"
+                                      disabled={orderStockCheck !== "ready"}
                                       onChange={(e) => handleOrderItemChange(index, "productId", e.target.value, false)}
                                       className="w-full px-2 py-1.5 rounded-lg bg-zinc-50 border border-zinc-200 text-xs font-bold focus:border-emerald-600 focus:outline-none truncate"
                                     >
-                                      <option value="">Select item</option>
-                                      {scopedProducts.map((prod) => (
-                                        <option key={prod.id} value={prod.id} disabled={warehouseAvailable(prod, itemWh) <= 0}>{productOptionLabel(prod, itemWh)}</option>
+                                      <option value="">{orderStockCheck === "loading" ? "Checking stock…" : "Select item"}</option>
+                                      {scopedProducts.filter((prod) => warehouseAvailable(prod, itemWh) > 0).map((prod) => (
+                                        <option key={prod.id} value={prod.id}>{productOptionLabel(prod, itemWh)}</option>
                                       ))}
+                                      {scopedProducts.some((prod) => warehouseAvailable(prod, itemWh) <= 0) && (
+                                        <optgroup label="Out of stock" disabled>
+                                          {scopedProducts.filter((prod) => warehouseAvailable(prod, itemWh) <= 0).map((prod) => (
+                                            <option key={prod.id} value={prod.id} disabled className="text-gray-400">{productOptionLabel(prod, itemWh)}</option>
+                                          ))}
+                                        </optgroup>
+                                      )}
                                     </select>
+                                    {orderStockCheck === "error" && (
+                                      <button type="button" className="mt-1 text-xs font-semibold text-rose-700 underline" onClick={() => void refreshOrderStock()}>
+                                        Retry stock check
+                                      </button>
+                                    )}
                                     <div className="mt-1 flex flex-col gap-0.5 text-[10px]">
                                       <span className="text-zinc-500 font-bold truncate">Store Avail: <span className="font-mono font-black text-zinc-900">{avail}{isWh1Item ? ` ${item.unit}` : ""}</span></span>
                                       {isOver && (
@@ -2136,6 +2156,7 @@ export default function SalesOrders() {
                                       <div className="min-w-0">
                                         <select
                                           value={selectedBatch ? batchKey(selectedBatch) : currentBatchNo}
+                                          disabled={orderStockCheck !== "ready"}
                                           onChange={(e) => handleOrderItemChange(index, "batch_no", e.target.value, false)}
                                           className="w-full px-2 py-1.5 rounded-lg bg-zinc-50 border border-zinc-200 text-xs font-bold font-mono focus:border-emerald-600 focus:outline-none cursor-pointer truncate"
                                         >

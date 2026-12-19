@@ -5,7 +5,7 @@ import type {
   SupplierStockReport,
   TransactionCategory,
 } from "./dailyReportApi"
-import { dailySalesColumns, reportDate, reportQty, supplierStockColumns, supplierStockPeriodNote, supplierStockSections } from "./dailySalesReport"
+import { dailySalesColumns, groupDailySalesByCustomer, reportDate, reportQty, supplierStockColumns, supplierStockPeriodNote, supplierStockSections } from "./dailySalesReport"
 
 const recordColors = {
   dark: rgb(0.08, 0.09, 0.11),
@@ -402,46 +402,63 @@ export async function exportDailyReportPdf(days: DailySalesDay[], fileName: stri
 
   let position = addPage()
   for (const day of days) {
-    const banner = prepareSheetRow([{ text: reportDate(day.date), bold: true }], [tableWidth], font, bold, 8)
-    const subtotal = totalsRow("Subtotal", day.totalCartons, day.totalAmount, day.totalPaid)
-    const lines = day.rows.map((row) => prepareSheetRow([
-      { text: reportDate(row.date) },
-      { text: row.itemName, bold: true },
-      { text: reportQty(row.qty), align: "right" },
-      { text: row.uom },
-      { text: row.cartons > 0 ? `${reportQty(row.cartons)} Cart` : "-", align: "right" },
-      { text: formatMoney(row.unitPrice), align: "right" },
-      { text: formatMoney(row.total), align: "right", bold: true },
-      { text: row.payAmount > 0 ? formatMoney(row.payAmount) : "-", align: "right" },
-      { text: row.customer },
-      { text: row.fsNumber },
-      { text: row.remark },
-    ], columns, font, bold, 8))
+    const dateBanner = prepareSheetRow([{ text: reportDate(day.date), bold: true }], [tableWidth], font, bold, 8)
+    const groups = groupDailySalesByCustomer(day.rows)
+    const dayTotal = totalsRow("Daily total", day.totalCartons, day.totalAmount, day.totalPaid)
+    const draw = (row: ReturnType<typeof prepareSheetRow>, fill?: ReturnType<typeof rgb>) => {
+      row.draw(position.page, left, position.top, fill)
+      position.top -= row.height
+    }
+    const startDayPage = () => {
+      position = addPage()
+      draw(dateBanner, peach)
+    }
+    if (position.top - dateBanner.height - 45 < 26) startDayPage()
+    else draw(dateBanner, peach)
 
-    if (position.top - banner.height - (lines[0]?.height ?? 0) - (lines.length <= 1 ? subtotal.height : 0) < 26) position = addPage()
-    banner.draw(position.page, left, position.top, supplierGreen)
-    position.top -= banner.height
-    lines.forEach((line, index) => {
-      const requiredHeight = line.height + (index === lines.length - 1 ? subtotal.height : 0)
-      if (position.top - requiredHeight < 26) {
-        position = addPage()
-        banner.draw(position.page, left, position.top, supplierGreen)
-        position.top -= banner.height
-      }
-      line.draw(position.page, left, position.top)
-      position.top -= line.height
+    groups.forEach((group, groupIndex) => {
+      const customerBanner = prepareSheetRow([{ text: group.customer, bold: true }], [tableWidth], font, bold, 8)
+      const subtotal = totalsRow("Customer subtotal", group.totalCartons, group.totalAmount, group.totalPaid)
+      const lines = group.rows.map((row) => prepareSheetRow([
+        { text: reportDate(row.date) },
+        { text: row.itemName, bold: true },
+        { text: reportQty(row.qty), align: "right" },
+        { text: row.uom },
+        { text: row.cartons > 0 ? `${reportQty(row.cartons)} Cart` : "-", align: "right" },
+        { text: formatMoney(row.unitPrice), align: "right" },
+        { text: formatMoney(row.total), align: "right", bold: true },
+        { text: row.payAmount > 0 ? formatMoney(row.payAmount) : "-", align: "right" },
+        { text: row.customer },
+        { text: row.fsNumber },
+        { text: row.remark },
+      ], columns, font, bold, 8))
+      const totalsHeight = subtotal.height + (groupIndex === groups.length - 1 ? dayTotal.height : 0)
+      if (position.top - customerBanner.height - lines[0].height - (lines.length === 1 ? totalsHeight : 0) < 26) startDayPage()
+      draw(customerBanner, supplierGreen)
+
+      lines.forEach((line, index) => {
+        const required = line.height + (index === lines.length - 1 ? totalsHeight : 0)
+        if (position.top - required < 26) {
+          startDayPage()
+          draw(customerBanner, supplierGreen)
+        }
+        draw(line)
+      })
+      draw(subtotal)
     })
-    subtotal.draw(position.page, left, position.top)
-    position.top -= subtotal.height
+    if (position.top - dayTotal.height < 26) startDayPage()
+    draw(dayTotal, totalPink)
   }
 
-  const grand = days.reduce((totals, day) => ({
-    totalCartons: totals.totalCartons + day.totalCartons,
-    totalAmount: totals.totalAmount + day.totalAmount,
-    totalPaid: totals.totalPaid + day.totalPaid,
-  }), { totalCartons: 0, totalAmount: 0, totalPaid: 0 })
-  const total = totalsRow("Grand Total", grand.totalCartons, grand.totalAmount, grand.totalPaid)
-  if (position.top - total.height < 26) position = addPage()
-  total.draw(position.page, left, position.top, totalPink)
+  if (days.length > 1) {
+    const grand = days.reduce((totals, day) => ({
+      totalCartons: totals.totalCartons + day.totalCartons,
+      totalAmount: totals.totalAmount + day.totalAmount,
+      totalPaid: totals.totalPaid + day.totalPaid,
+    }), { totalCartons: 0, totalAmount: 0, totalPaid: 0 })
+    const total = totalsRow("Grand Total", grand.totalCartons, grand.totalAmount, grand.totalPaid)
+    if (position.top - total.height < 26) position = addPage()
+    total.draw(position.page, left, position.top, totalPink)
+  }
   downloadPdfBytes(await pdfDoc.save(), fileName)
 }
