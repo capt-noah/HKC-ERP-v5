@@ -521,7 +521,6 @@ export default function PartnersRegistry() {
                     <th className="px-4 py-3">Contact Details</th>
                     <th className="px-4 py-3">TIN / Tax ID</th>
                     <th className="px-4 py-3">Payment Rank</th>
-                    <th className="px-4 py-3 text-right">{rankingConfig.external_fee_label}</th>
                     <th className="px-4 py-3 text-center">Trade License</th>
                     <th className="px-4 py-3 text-right">Actions</th>
                   </tr>
@@ -550,9 +549,6 @@ export default function PartnersRegistry() {
                             <Skeleton className="h-5 w-24 bg-zinc-200/70 rounded-full" />
                             <Skeleton className="h-3 w-20 bg-zinc-150/60 rounded-md mt-1.5" />
                           </td>
-                          <td className="px-4 py-4 text-right">
-                            <Skeleton className="h-4 w-20 bg-zinc-200/80 rounded-md ml-auto" />
-                          </td>
                           <td className="px-4 py-4 text-center">
                             <Skeleton className="h-6 w-32 bg-zinc-200/70 rounded-full mx-auto" />
                           </td>
@@ -567,7 +563,7 @@ export default function PartnersRegistry() {
                     </>
                   ) : filteredCustomers.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="p-8 text-center text-zinc-400 font-medium">No customers found in registry.</td>
+                      <td colSpan={7} className="p-8 text-center text-zinc-400 font-medium">No customers found in registry.</td>
                     </tr>
                   ) : (
                     displayedCustomers.map((c) => (
@@ -603,16 +599,7 @@ export default function PartnersRegistry() {
                         {(() => {
                           const rank = rankingIndex.get(String(c.id).toLowerCase())
                           if (!rankingConfig.enabled) {
-                            return (
-                              <>
-                                <td className="px-4 py-3.5">
-                                  <span className="text-[11px] text-zinc-400 font-medium italic">Ranking disabled</span>
-                                </td>
-                                <td className="px-4 py-3.5 text-right">
-                                  <span className="text-[11px] text-zinc-400 font-medium italic">—</span>
-                                </td>
-                              </>
-                            )
+                            return <td className="px-4 py-3.5 text-zinc-500">Ranking disabled</td>
                           }
                           const avgDays = rank?.weighted_avg_days_to_pay ?? rank?.avg_days_to_pay ?? null
                           const toneClass = RANK_TONE_CLASSES[rank?.tier.tone || "zinc"] || RANK_TONE_CLASSES.zinc
@@ -630,7 +617,7 @@ export default function PartnersRegistry() {
                                 <div className="flex flex-col items-start gap-1">
                                   <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${toneClass}`}>
                                     <Gauge className="size-3" />
-                                    {rank?.tier.label || "Unrated"}
+                                    {rank?.tier.label || "Limited history"}
                                     {rank?.rank ? <span className="font-mono">#{rank.rank}</span> : null}
                                   </span>
                                   <span className="text-[10px] font-bold text-zinc-500 flex items-center gap-1">
@@ -641,19 +628,6 @@ export default function PartnersRegistry() {
                                     ) : null}
                                   </span>
                                 </div>
-                              </td>
-                              <td className="px-4 py-3.5 text-right">
-                                {rank?.rated ? (
-                                  <div className="flex flex-col items-end gap-0.5">
-                                    <span className="font-mono font-black text-zinc-900">{rank.external_fee_percent}%</span>
-                                    <span className="text-[10px] font-bold text-zinc-500 font-mono">
-                                      {rank.external_fee_amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ETB
-                                    </span>
-                                    <span className="text-[9px] font-semibold text-zinc-400 uppercase tracking-wide">Not posted to finance</span>
-                                  </div>
-                                ) : (
-                                  <span className="text-[11px] text-zinc-400 font-medium italic">—</span>
-                                )}
                               </td>
                             </>
                           )

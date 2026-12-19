@@ -339,28 +339,7 @@ export interface CompanySettings {
   kpi_cogs_group_prefix?: string
   kpi_cash_group_code?: string
   kpi_excluded_account_ids?: string[]
-  /**
-   * Customer credit payment-speed ranking + indicative external fee tiers.
-   * Configuration only — the resulting fee is never posted to the ledger.
-   * See src/lib/customerCreditRanking.ts
-   */
-  customer_credit_ranking?: {
-    enabled?: boolean
-    lookback_months?: number
-    min_settled_invoices?: number
-    include_open_invoices?: boolean
-    on_time_grace_days?: number
-    external_fee_basis?: "invoice_total" | "outstanding_balance"
-    external_fee_label?: string
-    tiers?: {
-      id?: string
-      label?: string
-      max_avg_days?: number | null
-      external_fee_percent?: number
-      tone?: string
-      description?: string
-    }[]
-  }
+  customer_credit_ranking?: { enabled?: boolean }
 }
 
 const emptyCompanySettings: CompanySettings = {
@@ -393,22 +372,7 @@ const emptyCompanySettings: CompanySettings = {
   pension_employee_rate: 7,
   pension_employer_rate: 11,
   pension_expat_exempt: true,
-  customer_credit_ranking: {
-    enabled: true,
-    lookback_months: 12,
-    min_settled_invoices: 1,
-    include_open_invoices: true,
-    on_time_grace_days: 5,
-    external_fee_basis: "invoice_total",
-    external_fee_label: "External Service Fee",
-    tiers: [
-      { id: "tier-prime", label: "Prime Payer", max_avg_days: 15, external_fee_percent: 0, tone: "emerald", description: "Settles almost immediately" },
-      { id: "tier-reliable", label: "Reliable", max_avg_days: 30, external_fee_percent: 1, tone: "lime", description: "Settles within standard terms" },
-      { id: "tier-standard", label: "Standard", max_avg_days: 45, external_fee_percent: 2, tone: "amber", description: "Slightly beyond terms" },
-      { id: "tier-slow", label: "Slow Payer", max_avg_days: 75, external_fee_percent: 3.5, tone: "orange", description: "Consistently late" },
-      { id: "tier-risk", label: "High Risk", max_avg_days: null, external_fee_percent: 5, tone: "rose", description: "Severely delayed settlement" },
-    ],
-  },
+  customer_credit_ranking: { enabled: true },
 }
 
 export interface PayrollDeduction {

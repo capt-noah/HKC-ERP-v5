@@ -1,3 +1,4 @@
+import { CustomerCreditStatus } from "@/components/sales/CustomerCreditStatus"
 import { useEffect, useMemo, useState, useRef } from "react"
 import { useSearchParams } from "react-router-dom"
 import { FileText, Plus, Send, Trash2, X, Download, Upload, CheckCircle2, Receipt, ArrowRight, Pencil, AlertCircle, Lock, ExternalLink, Eye, FileCheck, Search } from "lucide-react"
@@ -3313,6 +3314,13 @@ export default function SalesIssued() {
                       <option key={c.id} value={c.name} />
                     ))}
                   </datalist>
+                  {paymentType === "Credit" && (
+                    <CustomerCreditStatus
+                      customerName={customerName}
+                      customerId={erp.getSalesOrders().find((order) => order.id === selectedSoId && order.customer === customerName)?.customerId
+                        || erp.getCustomers().find((customer) => customer.name.trim().toLowerCase() === customerName.trim().toLowerCase())?.id}
+                    />
+                  )}
                   {issueFormErrors.customer && (
                     <span className="text-[10px] font-bold text-rose-600 mt-1 block">
                       ⚠️ {issueFormErrors.customer}

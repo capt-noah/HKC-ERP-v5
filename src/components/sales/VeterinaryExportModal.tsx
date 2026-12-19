@@ -10,6 +10,7 @@ import type { Product, Customer } from "@/lib/erpStore"
 import { listSalesIssues, type SalesIssue } from "@/lib/salesIssuesApi"
 import {
   getImportWarehouseProducts,
+  groupRegulatoryProducts,
   exportComprehensiveVeterinaryWorkbook,
 } from "@/lib/veterinaryExcelExport"
 
@@ -91,7 +92,7 @@ export default function VeterinaryExportModal({
       await exportComprehensiveVeterinaryWorkbook(importProducts, allLoadedSalesIssues, customers, {
         fiscalPeriod: effectivePeriodLabel,
       })
-      showToast("Regulatory Export Downloaded", "success", `Exported Excel workbook with Annual Summary and ${importProducts.length} product sheets.`)
+      showToast("Regulatory Export Downloaded", "success", `Exported Excel workbook with Annual Summary and ${groupRegulatoryProducts(importProducts).length} product sheets.`)
       onClose()
     } catch (err: any) {
       showToast("Export Failed", "warning", err?.message || "Failed to generate Excel report.")

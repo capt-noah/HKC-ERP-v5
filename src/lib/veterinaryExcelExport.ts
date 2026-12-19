@@ -78,6 +78,64 @@ export function getImportWarehouseProducts(products: Product[]): Product[] {
   return filtered.sort((a, b) => (a.name || "").localeCompare(b.name || "", undefined, { numeric: true }))
 }
 
+export function groupRegulatoryProducts(products: Product[]) {
+  const groups = new Map<string, { name: string; members: Product[] }>()
+  for (const product of getImportWarehouseProducts(products)) {
+    const normalized = product.name.normalize("NFKC").toUpperCase().replace(/[^\p{L}\p{N}%]+/gu, " ").trim()
+    const alias = /^(ASHINERO|ASHIENRO) BH$/.test(normalized) ? "ASHIENRO BH"
+      : /^(ASHINERO|ASHIENRO) 10%( ORAL)?$/.test(normalized) ? "ASHIENRO 10%" : null
+    const groupKey = alias || normalized || product.id
+    const group = groups.get(groupKey) ?? { name: alias || product.name, members: [] }
+    group.members.push(product)
+    groups.set(groupKey, group)
+  }
+  return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name))
+}
+
+const batchCodeOf = (value?: string) => String(value || "").trim().toLowerCase()
+const earliest = (a: string, b: string) => (a || "9999-12-31").localeCompare(b || "9999-12-31")
+function regulatoryIntakes(products: Product[], salesIssues: SalesIssue[]) {
+  return products.flatMap((product) => {
+    const receipts = (product.binCardEntries ?? []).filter((movement) => movement.qtyReceived > 0 && (
+      movement.movementType ? ["RECEIPT", "ENTRY", "INBOUND", "OPENING_BALANCE"].includes(movement.movementType)
+        : movement.type === "entry" && !/transfer/i.test(movement.remark || "")
+    ))
+    const batches = product.batches ?? []
+    const lines = receipts.map((receipt) => {
+      const matching = batches.filter((batch) => batchCodeOf(batch.batchNo) === batchCodeOf(receipt.batchNo))
+      const batch = batches.find((candidate) => candidate.id && candidate.id === receipt.sourceBatchId)
+        || (matching.length === 1 ? matching[0] : undefined)
+      return {
+        product, batchNo: receipt.batchNo || batch?.batchNo || product.batch || "",
+        date: receipt.intakeDate || receipt.date || "",
+        mfgDate: receipt.mfgDate || batch?.mfgDate || product.manufacturingDate || "",
+        expiryDate: receipt.expiryDate || batch?.expiry || product.expiry || "",
+        quantity: Number(receipt.qtyReceived), voucher: receipt.voucherNo,
+      }
+    })
+    for (const batch of batches) {
+      const hasReceipt = receipts.some((receipt) => receipt.sourceBatchId ? receipt.sourceBatchId === batch.id
+        : batchCodeOf(receipt.batchNo) === batchCodeOf(batch.batchNo))
+      if (hasReceipt) continue
+      // A received transfer is already counted at its source in the company-wide workbook.
+      if (product.binCardEntries?.some((movement) => movement.qtyReceived > 0
+        && /transfer/i.test(movement.movementType || movement.remark || "")
+        && batchCodeOf(movement.batchNo) === batchCodeOf(batch.batchNo))) continue
+      lines.push({
+        product, batchNo: batch.batchNo, date: "", mfgDate: batch.mfgDate || "",
+        expiryDate: batch.expiry || "", quantity: getOriginalBatchQuantity(product, batch, salesIssues), voucher: undefined,
+      })
+    }
+    if (!batches.length && !receipts.length && product.batch) {
+      lines.push({
+        product, batchNo: product.batch, date: "", mfgDate: product.manufacturingDate || "",
+        expiryDate: product.expiry || "", quantity: getOriginalBatchQuantity(product, { batchNo: product.batch, qty: product.quantity }, salesIssues), voucher: undefined,
+      })
+    }
+    return lines
+  }).sort((a, b) => earliest(a.date, b.date) || a.batchNo.localeCompare(b.batchNo) || a.product.id.localeCompare(b.product.id))
+}
+
 /**
  * Resolve the original received intake quantity for a batch of a product.
  * When sales occur, batch.quantity in the database decreases to reflect current stock.
@@ -86,7 +144,7 @@ export function getImportWarehouseProducts(products: Product[]): Product[] {
  */
 export function getOriginalBatchQuantity(
   prod: Product,
-  b: { batchNo?: string; qty?: number },
+  b: { id?: string; batchNo?: string; qty?: number },
   salesIssues?: SalesIssue[]
 ): number {
   const batchCode = (b.batchNo || prod.batch || "").trim().toLowerCase()
@@ -98,9 +156,10 @@ export function getOriginalBatchQuantity(
         m.type === "entry" ||
         (m as any).movement_type === "RECEIPT" ||
         (m as any).movement_type === "INBOUND"
-      const mBatch = (m.batchNo || "").trim().toLowerCase()
-      const matchBatch = !batchCode || !mBatch || mBatch === batchCode
-      return isEntry && matchBatch
+      const uniquePrintedLot = (prod.batches ?? []).filter((batch) => batchCodeOf(batch.batchNo) === batchCode).length <= 1
+      const matchBatch = m.sourceBatchId && b.id ? m.sourceBatchId === b.id
+        : uniquePrintedLot && batchCodeOf(m.batchNo) === batchCode
+      return isEntry && matchBatch && !/transfer/i.test(m.movementType || m.remark || "")
     })
     const totalReceiptQty = matchingReceipts.reduce((sum, m) => sum + Number(m.qtyReceived || 0), 0)
     if (totalReceiptQty > 0) {
@@ -112,13 +171,12 @@ export function getOriginalBatchQuantity(
   const currentBatchQty = Number(b.qty || 0)
   let soldForThisBatch = 0
   if (Array.isArray(salesIssues) && salesIssues.length > 0) {
-    salesIssues.forEach((si) => {
+    salesIssues.filter((issue) => issue.status === "Posted").forEach((si) => {
       (si.items || []).forEach((it) => {
-        const matchProd =
-          it.item_id === prod.id ||
-          (it.item_name && it.item_name.trim().toLowerCase() === prod.name.trim().toLowerCase())
-        const itBatch = (it.batch_no || it.batch_id || "").trim().toLowerCase()
-        const matchBatch = !batchCode || !itBatch || itBatch === batchCode
+        const matchProd = it.item_id === prod.id
+        const itBatch = batchCodeOf(it.batch_no || it.batch_id)
+        const canUsePrintedLot = (prod.batches ?? []).filter((batch) => batchCodeOf(batch.batchNo) === batchCode).length <= 1
+        const matchBatch = Boolean(b.id && it.batch_id === b.id) || (canUsePrintedLot && itBatch === batchCode)
         if (matchProd && matchBatch) {
           soldForThisBatch += Number(it.quantity || 0)
         }
@@ -175,7 +233,7 @@ export function buildAnnualImportedWorksheet(
   options: VeterinaryExportOptions = {},
   salesIssues: SalesIssue[] = []
 ): ExcelJS.Worksheet {
-  const importProds = getImportWarehouseProducts(products)
+  const groups = groupRegulatoryProducts(products)
   const currentYear = new Date().getFullYear()
   const periodLabel = options.fiscalPeriod || `JULY 8, ${currentYear - 1} TO JULY 7, ${currentYear}`
   const subPeriodLabel = `For The Period of July, ${currentYear - 1} to July, ${currentYear}`
@@ -265,29 +323,10 @@ export function buildAnnualImportedWorksheet(
   let snCounter = 1
   let currentRowNum = 5
 
-  importProds.forEach((prod) => {
-    const batches = Array.isArray(prod.batches) && prod.batches.length > 0
-      ? prod.batches
-      : [{
-          batchNo: prod.batch || "Standard Lot",
-          qty: prod.totalQuantity || prod.quantity || 0,
-          mfgDate: prod.manufacturingDate || prod.entryDate || "",
-          expiry: prod.expiry || "",
-          voucherNo: prod.voucherNo || "",
-        }]
-
-    const sortedBatches = [...batches].sort((a: any, b: any) => {
-      const timeA = a.mfgDate ? new Date(a.mfgDate).getTime() : 0
-      const timeB = b.mfgDate ? new Date(b.mfgDate).getTime() : 0
-      if (timeA !== timeB && timeA > 0 && timeB > 0) return timeA - timeB
-      return (a.batchNo || "").localeCompare(b.batchNo || "")
-    })
-
-    sortedBatches.forEach((b: any, bIdx: number) => {
-      const isFirstBatch = bIdx === 0
-      const batchQty = getOriginalBatchQuantity(prod, b, salesIssues)
-      const refNo = b.voucherNo || prod.voucherNo || "VDFACA/25/948/PI1"
-      const mfg = b.mfgDate || prod.manufacturingDate || prod.entryDate || ""
+  groups.forEach((group) => {
+    regulatoryIntakes(group.members, salesIssues).forEach(({ product: prod, batchNo, date, quantity: batchQty, voucher }, index) => {
+      const isFirstBatch = index === 0
+      const refNo = voucher || prod.voucherNo || "—"
 
       const row = ws.getRow(currentRowNum)
       row.height = 20
@@ -300,13 +339,13 @@ export function buildAnnualImportedWorksheet(
 
       // Col 2: Product name
       const c2 = row.getCell(2)
-      c2.value = prod.name
+      c2.value = group.name
       c2.alignment = { horizontal: "left", vertical: "middle" }
       c2.border = thinBorder
 
       // Col 3: Date of import
       const c3 = row.getCell(3)
-      c3.value = formatDateLabel(mfg || prod.createdDate)
+      c3.value = formatDateLabel(date)
       c3.alignment = { horizontal: "center", vertical: "middle" }
       c3.border = thinBorder
 
@@ -318,7 +357,8 @@ export function buildAnnualImportedWorksheet(
 
       // Col 5: Batch number
       const c5 = row.getCell(5)
-      c5.value = b.batchNo || prod.batch || "—"
+      c5.value = batchNo || "—"
+      if (prod.warehouse) c5.note = prod.warehouse
       c5.alignment = { horizontal: "center", vertical: "middle" }
       c5.border = thinBorder
 
@@ -380,7 +420,8 @@ export function buildProductLedgerWorksheet(
   salesIssues: SalesIssue[],
   customers: Customer[],
   options: VeterinaryExportOptions = {},
-  sheetNameOverride?: string
+  sheetNameOverride?: string,
+  members: Product[] = [product],
 ): ExcelJS.Worksheet {
   const currentYear = new Date().getFullYear()
   const periodLabel = options.fiscalPeriod || `JULY, ${currentYear - 1} TO JULY ${currentYear} YEAR`
@@ -412,50 +453,15 @@ export function buildProductLedgerWorksheet(
     { key: "remark", width: 14 },
   ]
 
-  // Assemble Stock In Batches
-  const inEntries: LedgerMovementEntry[] = []
-  const batches = Array.isArray(product.batches) && product.batches.length > 0
-    ? product.batches
-    : [{
-        batchNo: product.batch || "Standard Lot",
-        qty: product.totalQuantity || product.quantity || 0,
-        mfgDate: product.manufacturingDate || product.entryDate || "",
-        expiry: product.expiry || "",
-      }]
-
-  batches.forEach((b: any) => {
-    const origQty = getOriginalBatchQuantity(product, b, salesIssues)
-    inEntries.push({
-      type: "IN",
-      date: b.mfgDate || product.entryDate || product.createdDate || "",
-      batchNo: b.batchNo || product.batch || "—",
-      mfgDate: b.mfgDate || product.manufacturingDate || "",
-      expiryDate: b.expiry || product.expiry || "",
-      unit: product.unit || "Box",
-      qtyReceived: origQty,
-      qtySold: 0,
-      remark: "",
-    })
-  })
-
-  // Sort inEntries chronologically ascending (earliest intake first)
-  inEntries.sort((a, b) => {
-    const timeA = a.date && a.date !== "—" ? new Date(a.date).getTime() : 0
-    const timeB = b.date && b.date !== "—" ? new Date(b.date).getTime() : 0
-    if (timeA !== timeB && timeA > 0 && timeB > 0) return timeA - timeB
-    return (a.batchNo || "").localeCompare(b.batchNo || "")
-  })
-
-  // Assemble Stock Out Sales
+  const inEntries: LedgerMovementEntry[] = regulatoryIntakes(members, salesIssues).map((line) => ({
+    type: "IN", date: line.date, batchNo: line.batchNo, mfgDate: line.mfgDate,
+    expiryDate: line.expiryDate, unit: line.product.unit || "Box", qtyReceived: line.quantity,
+    qtySold: 0, remark: line.product.warehouse || "",
+  }))
+  const membersById = new Map(members.map((member) => [member.id, member]))
   const outEntries: LedgerMovementEntry[] = []
-  const matchingSales = (salesIssues || []).filter((si) => {
-    if (!si.items || si.items.length === 0) return false
-    return si.items.some(
-      (item) =>
-        item.item_id === product.id ||
-        (item.item_name && item.item_name.trim().toLowerCase() === product.name.trim().toLowerCase())
-    )
-  })
+  const seenSales = new Set<string>()
+  const matchingSales = salesIssues.filter((issue) => issue.status === "Posted")
 
   const customerMap = new Map<string, Customer>()
   customers.forEach((c) => {
@@ -467,18 +473,17 @@ export function buildProductLedgerWorksheet(
     const cust = customerMap.get((si.customer_id || "").toLowerCase()) ||
                  customerMap.get((si.customer_name || "").trim().toLowerCase())
 
-    const matchingItems = (si.items || []).filter(
-      (item) =>
-        item.item_id === product.id ||
-        (item.item_name && item.item_name.trim().toLowerCase() === product.name.trim().toLowerCase())
-    )
-
-    matchingItems.forEach((it) => {
+    const items = si.items || []
+    items.forEach((it, index) => {
+      const member = membersById.get(it.item_id)
+      const saleKey = JSON.stringify([si.id, it.id ?? index])
+      if (!member || seenSales.has(saleKey)) return
+      seenSales.add(saleKey)
       outEntries.push({
         type: "OUT",
         date: si.sale_date || "",
-        batchNo: it.batch_no || product.batch || "",
-        unit: it.packaging_unit || product.unit || "Box",
+        batchNo: it.batch_no || member.batch || "",
+        unit: it.packaging_unit || member.unit || "Box",
         qtyReceived: 0,
         customerName: si.customer_name || "Walk-in Customer",
         address: cust?.address || cust?.region || cust?.country || "",
@@ -486,7 +491,7 @@ export function buildProductLedgerWorksheet(
         tin: cust?.tin || "",
         invoiceNo: si.fs_no || si.reference_no || "",
         qtySold: Number(it.quantity || 0),
-        remark: "",
+        remark: si.warehouse_id || member.warehouse || "",
       })
     })
   })
@@ -848,15 +853,15 @@ export async function exportComprehensiveVeterinaryWorkbook(
   workbook.lastModifiedBy = "HKC ERP"
   workbook.created = new Date()
 
-  const importProds = getImportWarehouseProducts(products)
+  const groups = groupRegulatoryProducts(products)
 
   // 1. Tab 1: Products imported per annum (Annual Imported Summary)
-  buildAnnualImportedWorksheet(workbook, importProds, options, salesIssues)
+  buildAnnualImportedWorksheet(workbook, products, options, salesIssues)
 
   // 2. Tabs 2..N: Product Ledger Worksheets
   const usedSheetNames = new Set<string>(["products imported per annum", "annual imported veterinary products"])
-  importProds.forEach((p) => {
-    const rawName = sanitizeSheetName(p.name)
+  groups.forEach((group) => {
+    const rawName = sanitizeSheetName(group.name)
     let uniqueName = rawName
     let counter = 2
     while (usedSheetNames.has(uniqueName.toLowerCase())) {
@@ -865,7 +870,7 @@ export async function exportComprehensiveVeterinaryWorkbook(
       counter++
     }
     usedSheetNames.add(uniqueName.toLowerCase())
-    buildProductLedgerWorksheet(workbook, p, salesIssues, customers, options, uniqueName)
+    buildProductLedgerWorksheet(workbook, { ...group.members[0], name: group.name }, salesIssues, customers, options, uniqueName, group.members)
   })
 
   const currentYear = new Date().getFullYear()

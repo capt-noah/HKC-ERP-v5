@@ -30,6 +30,7 @@ export interface StockBreakdown {
 
 export interface BatchInfo {
   id?: string
+  warehouseId?: string
   batchNo: string
   qty: number
   expiry: string
@@ -61,6 +62,8 @@ export interface WH1Entry {
 
 export interface BinCardMovementEntry {
   id: string
+  sourceBatchId?: string
+  movementType?: string
   type?: "entry" | "leave" | "quarantine" | "reject" | "processed" | "transfer_out"
   date: string
   intakeDate?: string
@@ -730,13 +733,14 @@ class ErpStore {
         const matchingBatches = (pharmaBatches || []).filter((b: any) => b.product_id === p.id || b.productId === p.id)
         const mappedBatches: BatchInfo[] = matchingBatches.map((b: any) => ({
           id: b.id,
+          warehouseId: b.warehouse_id || b.warehouseId,
           batchNo: b.batch_no || b.batchNo || "BATCH-001",
           qty: Number(b.quantity || b.qty || 0),
           expiry: b.expiry_date || b.expiryDate || "",
           mfgDate: b.mfg_date || b.mfgDate,
           unitPrice: Number(b.unit_cost || b.unitPrice || p.unitCost || 0),
           sellingPrice: Number(b.selling_price || b.sellingPrice || p.sellingPrice || 0),
-          status: b.qa_status === "Released" ? ("Released" as const) : b.qa_status === "Quarantined" ? ("Quarantined" as const) : ("Released" as const),
+          status: b.qa_status === "Quarantined" ? ("Quarantined" as const) : b.qa_status === "Pending QA" ? ("Pending QA" as const) : ("Released" as const),
           notes: b.notes,
         }))
 
@@ -767,6 +771,8 @@ class ErpStore {
             type: resolvedType as any,
             date: sm.movement_date || sm.date || sm.created_at?.slice(0, 10) || new Date().toISOString().slice(0, 10),
             intakeDate: sm.intake_date || sm.intakeDate || undefined,
+            sourceBatchId: sm.source_batch_id || sm.sourceBatchId,
+            movementType: mType,
             batchNo: resolvedBatchNo,
             voucherNo: sm.reference_id || sm.reference || sm.voucherNo || undefined,
             qtyReceived,
@@ -1195,6 +1201,7 @@ class ErpStore {
           const matchingBatches = (pharmaBatches || []).filter((b: any) => b.product_id === p.id || b.productId === p.id)
           const mappedBatches: BatchInfo[] = matchingBatches.map((b: any) => ({
             id: b.id,
+            warehouseId: b.warehouse_id || b.warehouseId,
             batchNo: b.batch_no || b.batchNo || "BATCH-001",
             qty: Number(b.quantity || b.qty || 0),
             expiry: b.expiry_date || b.expiryDate || "",
@@ -1202,7 +1209,7 @@ class ErpStore {
             unitPrice: Number(b.unit_cost || b.unitPrice || p.unitCost || 0),
             sellingPrice: Number(b.selling_price ?? b.sellingPrice ?? p.selling_price ?? p.sellingPrice ?? 0),
             selling_price: Number(b.selling_price ?? b.sellingPrice ?? p.selling_price ?? p.sellingPrice ?? 0),
-            status: b.qa_status === "Released" ? ("Released" as const) : b.qa_status === "Quarantined" ? ("Quarantined" as const) : ("Released" as const),
+            status: b.qa_status === "Quarantined" ? ("Quarantined" as const) : b.qa_status === "Pending QA" ? ("Pending QA" as const) : ("Released" as const),
             notes: b.notes,
           }))
 

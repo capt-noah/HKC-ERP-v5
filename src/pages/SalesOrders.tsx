@@ -1,3 +1,4 @@
+import { CustomerCreditStatus } from "@/components/sales/CustomerCreditStatus"
 import { useState, useEffect, useRef, useMemo } from "react"
 import { useSearchParams } from "react-router-dom"
 import { 
@@ -20,7 +21,7 @@ import {
 import { FloatingNav } from "@/components/FloatingNav"
 import { SubPageNav } from "@/components/SubPageNav"
 import { navSections, getSectionChildren } from "@/lib/nav-config"
-import { useErpStore, getTradeLicenseStatus, type SalesOrder, type Quotation, type SalesOrderItem, type Customer, type Product } from "@/lib/erpStore"
+import { useErpStore, getTradeLicenseStatus, type SalesOrder, type Quotation, type SalesOrderItem, type BatchInfo, type Customer, type Product } from "@/lib/erpStore"
 import { useFinanceStore, calculateMultiTax, resolveAutoTaxScheduleId } from "@/lib/financeStore"
 import { useAuthStore } from "@/lib/authStore"
 import { withOperatingWarehouses, isWH1, matchesWarehouse, getUserPermittedWarehouses, resolveWarehouseFullName } from "@/lib/warehouses"
@@ -324,65 +325,55 @@ export default function SalesOrders() {
     { key: "_actions", label: "Action", align: "center", noSort: true },
   ]
 
-function resolveWarehouseCode(rawWh: string | undefined, warehousesList: Array<{ id: string; code?: string; name?: string }>): string {
-  if (!warehousesList || warehousesList.length === 0) return "WH1"
-  if (!rawWh) return warehousesList[0].code || warehousesList[0].id
-  const clean = rawWh.trim().toLowerCase()
-  const match = warehousesList.find((w) => 
-    (w.code && w.code.toLowerCase() === clean) ||
-    (w.id && w.id.toLowerCase() === clean) ||
-    (w.name && w.name.toLowerCase() === clean) ||
-    (w.code && clean.includes(w.code.toLowerCase())) ||
-    (w.id && clean.includes(w.id.toLowerCase()))
-  )
-  return match ? (match.code || match.id) : (warehousesList[0].code || warehousesList[0].id)
-}
-
-  const getProductsForWarehouse = (targetWh: string) => {
-    if (!targetWh || targetWh === "ALL") return products
-    const cleanTarget = targetWh.trim()
-    const targetIsWh1 = isWH1(cleanTarget)
-
-    const matched = products.filter((p) => {
-      // 1. Stock breakdown match with qty > 0
-      const sbMatch = (p.stockBreakdown || []).some((sb) => {
-        if (!sb.warehouse) return false
-        return matchesWarehouse(sb.warehouse, cleanTarget) && Number(sb.qty || 0) > 0
-      })
-      if (sbMatch) return true
-
-      // 2. Primary warehouse match
-      if (p.warehouse && matchesWarehouse(p.warehouse, cleanTarget)) {
-        return true
-      }
-
-      // 3. WH1 commodities match
-      if (targetIsWh1 && isWH1(p.warehouse)) {
-        return true
-      }
-
-      return false
-    })
-
-    if (matched.length > 0) return matched
-    return products.filter((p) => (targetIsWh1 ? isWH1(p.warehouse) : !isWH1(p.warehouse)))
+  const expiryKey = (expiry?: string) => /^\d{4}-\d{2}-\d{2}/.test(expiry || "") ? expiry!.slice(0, 10) : "9999-12-31"
+  const batchKey = (batch: BatchInfo) => batch.id || batch.batchNo
+  const getBatchOptions = (product: Product | undefined, warehouse: string): BatchInfo[] => {
+    if (!product || isWH1(warehouse)) return []
+    const rows = product.batches?.length ? product.batches : product.batch && matchesWarehouse(product.warehouse, warehouse)
+      ? [{ batchNo: product.batch, qty: product.quantity, expiry: product.expiry || "", status: "Released" as const }]
+      : []
+    return rows
+      .filter((batch) => matchesWarehouse(batch.warehouseId || product.warehouse, warehouse))
+      .sort((a, b) => Number(batchAvailable(b)) - Number(batchAvailable(a))
+        || expiryKey(a.expiry).localeCompare(expiryKey(b.expiry)) || batchKey(a).localeCompare(batchKey(b)))
   }
 
-  // Open New Order modal prefilled with default line item and product warehouse
+  const batchAvailable = (batch: BatchInfo) => batch.status === "Released" && Number(batch.qty) > 0
+    && expiryKey(batch.expiry) >= getLocalDateString()
+
+  const warehouseAvailable = (product: Product | undefined, warehouse: string) => {
+    if (!product) return 0
+    if (!isWH1(warehouse)) return getBatchOptions(product, warehouse).filter(batchAvailable).reduce((sum, batch) => sum + Number(batch.qty), 0)
+    return Number(product.stockBreakdown?.find((stock) => matchesWarehouse(stock.warehouse, warehouse))?.qty
+      ?? (matchesWarehouse(product.warehouse, warehouse) ? product.quantity : 0))
+  }
+
+  const getProductsForWarehouse = (warehouse: string) => products.filter((product) =>
+    matchesWarehouse(product.warehouse, warehouse) ||
+    product.stockBreakdown?.some((stock) => matchesWarehouse(stock.warehouse, warehouse)) ||
+    product.batches?.some((batch) => batch.warehouseId && matchesWarehouse(batch.warehouseId, warehouse))
+  ).sort((a, b) => a.name.localeCompare(b.name)
+    || expiryKey(getBatchOptions(a, warehouse).find(batchAvailable)?.expiry).localeCompare(expiryKey(getBatchOptions(b, warehouse).find(batchAvailable)?.expiry)))
+
+  const makeOrderLine = (warehouse: string, qty = 0, product?: Product): SalesOrderItem => {
+    const batch = getBatchOptions(product, warehouse).find(batchAvailable)
+    const bulk = isWH1(warehouse)
+    const unitPrice = product ? resolveItemSellingPrice(product) : 0
+    const lot = bulk && product ? "N/A" : batch?.batchNo || ""
+    return {
+      warehouse, productId: product?.id || "", name: product?.name || "",
+      unit: product?.unit || (bulk ? "Quintal" : "Box"), qty, unitPrice,
+      total: qty * unitPrice, batch_no: lot, batch: lot,
+      batch_id: batch ? batchKey(batch) : lot, expiry: batch?.expiry || "",
+    }
+  }
+
   const handleOpenNewOrderModal = () => {
     const defaultWh = permittedWarehouses[0]?.code || permittedWarehouses[0]?.id || "WH2-VET-ALEM"
     const targetWh = (soWhFilter !== "ALL" && permittedWarehouses.some(pw => matchesWarehouse(pw.id, soWhFilter) || matchesWarehouse(pw.code, soWhFilter)))
       ? soWhFilter 
       : defaultWh
     const isWh1Target = isWH1(targetWh)
-    const matchingProducts = getProductsForWarehouse(targetWh)
-    const defaultProduct = matchingProducts[0] || (isWh1Target 
-      ? { id: "PRD-001", name: "Sesame Seed", sku: "SES-001", valuationRate: 1500, unit: "Quintal", sellingPrice: 1500, warehouse: "WH1" }
-      : { id: "PRD-002", name: "Oxytetracycline 20%", sku: "OXY-002", valuationRate: 850, unit: "Box", sellingPrice: 850, warehouse: "WH2" }
-    )
-    const loadedPrice = resolveItemSellingPrice(defaultProduct) || 1500
-    const defaultUnit = isWh1Target ? (defaultProduct.unit === "Ton" ? "Ton" : "Quintal") : (defaultProduct.unit || "Box")
-
     setNewWarehouse(targetWh)
     setNewPaymentType(isWh1Target ? "Credit" : "Cash")
     setNewCustomerId("")
@@ -398,24 +389,8 @@ function resolveWarehouseCode(rawWh: string | undefined, warehousesList: Array<{
     setStagedPaymentAdvices([])
     setIsNewlyUploadedTradeLicense(false)
 
-    const defaultBatches = defaultProduct?.batches && defaultProduct.batches.length > 0 ? defaultProduct.batches : []
-    const defaultBatchNo = isWh1Target ? "N/A" : (defaultBatches[0]?.batchNo || defaultProduct?.batch || "")
-
-    setOrderItems([
-      {
-        warehouse: targetWh,
-        productId: defaultProduct.id,
-        name: defaultProduct.name,
-        batch_no: defaultBatchNo,
-        batch: defaultBatchNo,
-        batch_id: defaultBatches[0]?.id || defaultBatchNo,
-        expiry: defaultBatches[0]?.expiry || defaultProduct?.expiry || "",
-        qty: 10,
-        unit: defaultUnit,
-        unitPrice: loadedPrice,
-        total: loadedPrice * 10,
-      },
-    ])
+    setOrderItems([makeOrderLine(targetWh)])
+    void erp.loadInventoryData(true)
     setIsNewOrderOpen(true)
   }
 
@@ -426,65 +401,19 @@ function resolveWarehouseCode(rawWh: string | undefined, warehousesList: Array<{
       const next = [...prev]
       const current = { ...next[index] }
 
-      if (field === "warehouse") {
-        const rowWh = String(value || "")
-        current.warehouse = rowWh
-        const isWh1Row = isWH1(rowWh)
-        const availableForWh = getProductsForWarehouse(rowWh)
-        const nextProd = availableForWh.find((p) => p.id === current.productId) || availableForWh[0] || (isWh1Row 
-          ? { id: "PRD-001", name: "Sesame Seed", unit: "Quintal", sellingPrice: 1500, valuationRate: 1500 }
-          : { id: "PRD-002", name: "Oxytetracycline 20%", unit: "Box", sellingPrice: 850, valuationRate: 850 }
-        )
-        const loadedPrice = resolveItemSellingPrice(nextProd) || 1500
-        const prodUnit = isWh1Row ? (nextProd.unit === "Ton" ? "Ton" : "Quintal") : (nextProd.unit || "Box")
-        const nextBatches = nextProd.batches && nextProd.batches.length > 0 ? nextProd.batches : []
-        const nextBatchNo = isWh1Row ? "N/A" : (nextBatches[0]?.batchNo || nextProd.batch || "")
-
-        current.productId = nextProd.id
-        current.name = nextProd.name
-        current.unit = prodUnit
-        current.unitPrice = loadedPrice
-        current.batch_no = nextBatchNo
-        current.batch = nextBatchNo
-        current.batch_id = nextBatches[0]?.id || nextBatchNo
-        current.expiry = nextBatches[0]?.expiry || nextProd.expiry || ""
-        current.total = (Number(current.qty) || 1) * loadedPrice
-      } else if (field === "productId") {
-        const currentWh = current.warehouse || (isEditing ? editingOrder?.warehouse : newWarehouse) || permittedWarehouses[0]?.code || "WH1"
-        const availableForWh = getProductsForWarehouse(currentWh)
-        const prod = availableForWh.find((p) => p.id === value) || products.find((p) => p.id === value)
-        if (prod) {
-          const loadedPrice = resolveItemSellingPrice(prod) || 1500
-          const targetWh = current.warehouse || resolveWarehouseCode(prod.warehouse, warehouses)
-          const targetIsWh1 = isWH1(targetWh)
-          const prodUnit = targetIsWh1 ? (prod.unit === "Ton" ? "Ton" : "Quintal") : (prod.unit || "Box")
-          const prodBatches = prod.batches && prod.batches.length > 0 ? prod.batches : []
-          const defaultBatchNo = targetIsWh1 ? "N/A" : (prodBatches[0]?.batchNo || prod.batch || "")
-
-          current.productId = prod.id
-          current.name = prod.name
-          current.unit = prodUnit
-          current.unitPrice = loadedPrice
-          current.batch_no = defaultBatchNo
-          current.batch = defaultBatchNo
-          current.batch_id = prodBatches[0]?.id || defaultBatchNo
-          current.expiry = prodBatches[0]?.expiry || prod.expiry || ""
-          current.total = (Number(current.qty) || 1) * current.unitPrice
-        }
-      } else if (field === "batch_no" || (field as string) === "batch") {
-        const batchVal = String(value || "")
-        current.batch_no = batchVal
-        current.batch = batchVal
-        const currentWh = current.warehouse || (isEditing ? editingOrder?.warehouse : newWarehouse) || permittedWarehouses[0]?.code || "WH1"
-        const availableForWh = getProductsForWarehouse(currentWh)
-        const prod = availableForWh.find((p) => p.id === current.productId) || products.find((p) => p.id === current.productId)
-        const matchingBatch = prod?.batches?.find((b) => b.batchNo === batchVal)
-        if (matchingBatch) {
-          current.batch_id = matchingBatch.id || batchVal
-          current.expiry = matchingBatch.expiry || ""
-        } else {
-          current.batch_id = batchVal
-        }
+      if (field === "warehouse" || field === "productId") {
+        const warehouse = field === "warehouse" ? String(value || "") : current.warehouse || (isEditing ? editingOrder?.warehouse : newWarehouse) || ""
+        const id = field === "productId" ? value : current.productId
+        const product = getProductsForWarehouse(warehouse).find((candidate) => candidate.id === id && warehouseAvailable(candidate, warehouse) > 0)
+        next[index] = makeOrderLine(warehouse, current.qty, product)
+        return next
+      } else if (field === "batch_no") {
+        const product = products.find((candidate) => candidate.id === current.productId)
+        const batch = getBatchOptions(product, current.warehouse || "").find((option) => batchKey(option) === value && batchAvailable(option))
+        current.batch_no = batch?.batchNo || ""
+        current.batch = current.batch_no
+        current.batch_id = batch ? batchKey(batch) : ""
+        current.expiry = batch?.expiry || ""
       } else if (field === "qty") {
         const parsed = Math.max(0, Number(value) || 0)
         current.qty = parsed
@@ -517,97 +446,26 @@ function resolveWarehouseCode(rawWh: string | undefined, warehousesList: Array<{
     }
   }
 
-  const handleWarehouseChange = (whCode: string, isEditing = false) => {
-    const isWh1 = isWH1(whCode)
+  const handleWarehouseChange = (warehouse: string, isEditing = false) => {
     if (isEditing && editingOrder) {
-      setEditingOrder({ ...editingOrder, warehouse: whCode })
-      if (isWh1) {
-        setEditingPaymentType("Credit")
-      }
-      // Update ONLY the active (last) row for edit modal
-      setEditingOrderItems((prev) => {
-        if (prev.length === 0) return prev
-        const next = [...prev]
-        const lastIdx = next.length - 1
-        const lastItem = { ...next[lastIdx] }
-        const availableForWh = getProductsForWarehouse(whCode)
-        const p = availableForWh.find((prod) => prod.id === lastItem.productId) || availableForWh[0] || (isWh1
-          ? { id: "PRD-001", name: "Sesame Seed", unit: "Quintal", valuationRate: 1500, sellingPrice: 1500 }
-          : { id: "PRD-002", name: "Oxytetracycline 20%", unit: "Box", valuationRate: 850, sellingPrice: 850 }
-        )
-        const loadedPrice = resolveItemSellingPrice(p) || 1500
-        const defaultUnit = isWh1 ? (p.unit === "Ton" ? "Ton" : "Quintal") : (p.unit || "Box")
-        lastItem.warehouse = whCode
-        lastItem.productId = p.id
-        lastItem.name = p.name
-        lastItem.unit = defaultUnit
-        lastItem.unitPrice = loadedPrice
-        lastItem.total = (Number(lastItem.qty) || 1) * loadedPrice
-        next[lastIdx] = lastItem
-        return next
-      })
+      setEditingOrder({ ...editingOrder, warehouse })
+      if (isWH1(warehouse)) setEditingPaymentType("Credit")
     } else {
-      setNewWarehouse(whCode)
-      if (isWh1) {
-        setNewPaymentType("Credit")
-      } else {
-        setNewPaymentType("Cash")
-      }
-      // Update ONLY the active (last) row for create modal
-      setOrderItems((prev) => {
-        if (prev.length === 0) return prev
-        const next = [...prev]
-        const lastIdx = next.length - 1
-        const lastItem = { ...next[lastIdx] }
-        const availableForWh = getProductsForWarehouse(whCode)
-        const p = availableForWh.find((prod) => prod.id === lastItem.productId) || availableForWh[0] || (isWh1
-          ? { id: "PRD-001", name: "Sesame Seed", unit: "Quintal", valuationRate: 1500, sellingPrice: 1500 }
-          : { id: "PRD-002", name: "Oxytetracycline 20%", unit: "Box", valuationRate: 850, sellingPrice: 850 }
-        )
-        const loadedPrice = resolveItemSellingPrice(p) || 1500
-        const defaultUnit = isWh1 ? (p.unit === "Ton" ? "Ton" : "Quintal") : (p.unit || "Box")
-        lastItem.warehouse = whCode
-        lastItem.productId = p.id
-        lastItem.name = p.name
-        lastItem.unit = defaultUnit
-        lastItem.unitPrice = loadedPrice
-        lastItem.total = (Number(lastItem.qty) || 1) * loadedPrice
-        next[lastIdx] = lastItem
-        return next
-      })
+      setNewWarehouse(warehouse)
+      setNewPaymentType(isWH1(warehouse) ? "Credit" : "Cash")
     }
+    const setter = isEditing ? setEditingOrderItems : setOrderItems
+    setter((lines) => lines.map((line, index) => {
+      if (index !== lines.length - 1) return line
+      const product = getProductsForWarehouse(warehouse).find((candidate) => candidate.id === line.productId && warehouseAvailable(candidate, warehouse) > 0)
+      return makeOrderLine(warehouse, line.qty, product)
+    }))
   }
 
   const handleAddOrderItemRow = (isEditing = false) => {
-    const activeTopWh = (isEditing ? editingOrder?.warehouse : newWarehouse) || permittedWarehouses[0]?.code || "WH1"
-    const targetIsWh1 = isWH1(activeTopWh || "")
-    const availableForWh = getProductsForWarehouse(activeTopWh || "")
-    const p = availableForWh[0] || (targetIsWh1 
-      ? { id: "PRD-001", name: "Sesame Seed", unit: "Quintal", valuationRate: 1500, sellingPrice: 1500 }
-      : { id: "PRD-002", name: "Oxytetracycline 20%", unit: "Box", valuationRate: 850, sellingPrice: 850 }
-    )
-    const loadedPrice = resolveItemSellingPrice(p) || 1500
-    const defaultUnit = targetIsWh1 ? (p.unit === "Ton" ? "Ton" : "Quintal") : (p.unit || "Box")
-    const pBatches = p?.batches && p.batches.length > 0 ? p.batches : []
-    const defaultBatchNo = targetIsWh1 ? "N/A" : (pBatches[0]?.batchNo || p?.batch || "")
+    const warehouse = (isEditing ? editingOrder?.warehouse : newWarehouse) || permittedWarehouses[0]?.code || "WH1"
     const setter = isEditing ? setEditingOrderItems : setOrderItems
-
-    setter((prev) => [
-      ...prev,
-      {
-        warehouse: activeTopWh,
-        productId: p.id,
-        name: p.name,
-        batch_no: defaultBatchNo,
-        batch: defaultBatchNo,
-        batch_id: pBatches[0]?.id || defaultBatchNo,
-        expiry: pBatches[0]?.expiry || p?.expiry || "",
-        qty: 10,
-        unit: defaultUnit,
-        unitPrice: loadedPrice,
-        total: loadedPrice * 10,
-      },
-    ])
+    setter((lines) => [...lines, makeOrderLine(warehouse)])
   }
 
   const handleRemoveOrderItemRow = (index: number, isEditing = false) => {
@@ -762,14 +620,14 @@ function resolveWarehouseCode(rawWh: string | undefined, warehousesList: Array<{
       const overStockItems = editingOrderItems.filter((i) => {
         const itemWh = i.warehouse || targetEditWh
         const p = products.find((prod) => prod.id === i.productId)
-        const avail = p ? (itemWh && itemWh !== "ALL" ? (p.stockBreakdown?.find((sb) => matchesWarehouse(sb.warehouse, itemWh))?.qty ?? p.quantity) : p.quantity) : 0
+        const avail = warehouseAvailable(p, itemWh)
         return Number(i.qty) > avail
       })
       if (overStockItems.length > 0) {
         const details = overStockItems.map((i) => {
           const itemWh = i.warehouse || targetEditWh
           const p = products.find((prod) => prod.id === i.productId)
-          const avail = p ? (itemWh && itemWh !== "ALL" ? (p.stockBreakdown?.find((sb) => matchesWarehouse(sb.warehouse, itemWh))?.qty ?? p.quantity) : p.quantity) : 0
+          const avail = warehouseAvailable(p, itemWh)
           return `${p?.name || i.productId} [${itemWh}] (Ordered: ${i.qty}, Available: ${avail})`
         }).join("; ")
         errors.items = `Cannot save Sales Order: Insufficient warehouse stock for: ${details}.`
@@ -865,6 +723,7 @@ function resolveWarehouseCode(rawWh: string | undefined, warehousesList: Array<{
   // Handle Create Sales Order
   const handleCreateOrder = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (isSubmittingOrder) return
     const targetWh = newWarehouse || (warehouses[0]?.code || "WH1")
     const isWh1Order = isWH1(targetWh)
 
@@ -914,27 +773,36 @@ function resolveWarehouseCode(rawWh: string | undefined, warehousesList: Array<{
       const hasInvalidItem = orderItems.some((i) => !i.productId || Number(i.qty) <= 0)
       if (hasInvalidItem) {
         errors.items = "All line items must have a selected product and quantity greater than 0."
-      } else {
-        const overStockItems = orderItems.filter((i) => {
-          const itemWh = i.warehouse || targetWh
-          const p = products.find((prod) => prod.id === i.productId)
-          const avail = p ? (itemWh && itemWh !== "ALL" ? (p.stockBreakdown?.find((sb) => matchesWarehouse(sb.warehouse, itemWh))?.qty ?? p.quantity) : p.quantity) : 0
-          return Number(i.qty) > avail
-        })
-        if (overStockItems.length > 0) {
-          const details = overStockItems.map((i) => {
-            const itemWh = i.warehouse || targetWh
-            const p = products.find((prod) => prod.id === i.productId)
-            const avail = p ? (itemWh && itemWh !== "ALL" ? (p.stockBreakdown?.find((sb) => matchesWarehouse(sb.warehouse, itemWh))?.qty ?? p.quantity) : p.quantity) : 0
-            return `${p?.name || i.productId} [${itemWh}] (Ordered: ${i.qty}, Available: ${avail})`
-          }).join("; ")
-          errors.items = `Cannot create Sales Order: Insufficient warehouse stock for: ${details}.`
+      } else if (!Object.keys(errors).length) {
+        setIsSubmittingOrder(true)
+        const refreshed = await erp.loadInventoryData(true)
+        if (!refreshed) {
+          setCreateFormErrors({ ...errors, items: "Could not verify current stock. Please retry." })
+          setIsSubmittingOrder(false)
+          return
+        }
+        const currentProducts = erp.getProducts()
+        const requested = new Map<string, number>()
+        for (const item of orderItems) {
+          const warehouse = item.warehouse || targetWh
+          const product = currentProducts.find((candidate) => candidate.id === item.productId)
+          const batch = getBatchOptions(product, warehouse).find((option) => batchKey(option) === item.batch_id)
+          const bulk = isWH1(warehouse)
+          const available = bulk ? warehouseAvailable(product, warehouse) : batch && batchAvailable(batch) ? Number(batch.qty) : 0
+          const key = JSON.stringify([warehouse, item.productId, bulk ? "bulk" : item.batch_id])
+          const qty = (requested.get(key) || 0) + Number(item.qty)
+          requested.set(key, qty)
+          if (qty > available) {
+            errors.items = `${item.name} has ${available} available in ${warehouse}${batch ? ` (batch ${batch.batchNo})` : ""}.`
+            break
+          }
         }
       }
     }
 
     if (Object.keys(errors).length > 0) {
       setCreateFormErrors(errors)
+      setIsSubmittingOrder(false)
       return
     }
     setCreateFormErrors({})
@@ -1742,6 +1610,11 @@ function resolveWarehouseCode(rawWh: string | undefined, warehousesList: Array<{
                       </div>
                     )}
                   </div>
+                  {newPaymentType === "Credit" && (
+                    <div className="md:col-span-full">
+                      <CustomerCreditStatus customerId={newCustomerId} customerName={customerSearchInput} />
+                    </div>
+                  )}
                   {(() => {
                     const isWh1Order = isWH1(newWarehouse, warehouses)
                     return (
@@ -2209,15 +2082,13 @@ function resolveWarehouseCode(rawWh: string | undefined, warehousesList: Array<{
                               const availableUnits = isWh1Item ? COMMODITY_UNITS : CONTAINER_UNITS
                               const scopedProducts = getProductsForWarehouse(itemWh)
                               const p = products.find((prod) => prod.id === item.productId)
-                              const avail = p ? (itemWh && itemWh !== "ALL" ? (p.stockBreakdown?.find((sb) => matchesWarehouse(sb.warehouse, itemWh))?.qty ?? p.quantity) : p.quantity) : 0
+                              const avail = warehouseAvailable(p, itemWh)
                               const isOver = item.qty > avail
                               const whInfo = warehouses.find((w) => w.code === itemWh || w.id === itemWh)
                               const whDisplay = whInfo ? `${whInfo.code} (${whInfo.name})` : itemWh
-                              const prodBatches = p?.batches && p.batches.length > 0
-                                ? p.batches
-                                : (p?.batch ? [{ batchNo: p.batch, qty: avail, expiry: p.expiry, status: "Released" as const }] : [])
+                              const prodBatches = getBatchOptions(p, itemWh)
                               const currentBatchNo = item.batch_no || item.batch || ""
-                              const selectedBatch = prodBatches.find((b) => b.batchNo === currentBatchNo) || (prodBatches.length > 0 ? prodBatches[0] : null)
+                              const selectedBatch = (item.batch_id && prodBatches.find((b) => batchKey(b) === item.batch_id)) || (prodBatches.filter((b) => b.batchNo === currentBatchNo).length === 1 ? prodBatches.find((b) => b.batchNo === currentBatchNo) : undefined)
                               const selectedBatchQty = selectedBatch?.qty !== undefined ? selectedBatch.qty : avail
 
                               return (
@@ -2236,7 +2107,7 @@ function resolveWarehouseCode(rawWh: string | undefined, warehousesList: Array<{
                                     >
                                       <option value="">Select item</option>
                                       {scopedProducts.map((prod) => (
-                                        <option key={prod.id} value={prod.id}>{prod.name}</option>
+                                        <option key={prod.id} value={prod.id} disabled={warehouseAvailable(prod, itemWh) <= 0}>{prod.name} · {prod.sku}{warehouseAvailable(prod, itemWh) <= 0 ? " (Unavailable)" : ""}</option>
                                       ))}
                                     </select>
                                     <div className="mt-1 flex flex-col gap-0.5 text-[10px]">
@@ -2257,18 +2128,18 @@ function resolveWarehouseCode(rawWh: string | undefined, warehousesList: Array<{
                                     ) : (
                                       <div className="min-w-0">
                                         <select
-                                          value={currentBatchNo}
+                                          value={selectedBatch ? batchKey(selectedBatch) : currentBatchNo}
                                           onChange={(e) => handleOrderItemChange(index, "batch_no", e.target.value, false)}
                                           className="w-full px-2 py-1.5 rounded-lg bg-zinc-50 border border-zinc-200 text-xs font-bold font-mono focus:border-emerald-600 focus:outline-none cursor-pointer truncate"
                                         >
                                           <option value="">Select batch</option>
                                           {prodBatches.map((b) => (
-                                            <option key={b.id || b.batchNo} value={b.batchNo}>
+                                            <option key={batchKey(b)} value={batchKey(b)} disabled={!batchAvailable(b)}>
                                               {b.batchNo} {b.qty !== undefined ? `(${b.qty})` : ""} {b.expiry ? `· ${b.expiry}` : ""}
                                             </option>
                                           ))}
-                                          {currentBatchNo && !prodBatches.some((b) => b.batchNo === currentBatchNo) && (
-                                            <option value={currentBatchNo}>{currentBatchNo}</option>
+                                          {currentBatchNo && !selectedBatch && (
+                                            <option value={selectedBatch ? batchKey(selectedBatch) : currentBatchNo}>{currentBatchNo}</option>
                                           )}
                                         </select>
                                         {selectedBatch && (
@@ -2843,15 +2714,13 @@ function resolveWarehouseCode(rawWh: string | undefined, warehousesList: Array<{
                       const availableUnits = isWh1Item ? COMMODITY_UNITS : CONTAINER_UNITS
                       const scopedProducts = getProductsForWarehouse(itemWh)
                       const p = products.find((prod) => prod.id === item.productId)
-                      const avail = p ? (itemWh && itemWh !== "ALL" ? (p.stockBreakdown?.find((sb) => matchesWarehouse(sb.warehouse, itemWh))?.qty ?? p.quantity) : p.quantity) : 0
+                      const avail = warehouseAvailable(p, itemWh)
                       const isOver = item.qty > avail
                       const whInfo = warehouses.find((w) => w.code === itemWh || w.id === itemWh)
                       const whDisplay = whInfo ? `${whInfo.code} (${whInfo.name})` : itemWh
-                      const prodBatches = p?.batches && p.batches.length > 0
-                        ? p.batches
-                        : (p?.batch ? [{ batchNo: p.batch, qty: avail, expiry: p.expiry, status: "Released" as const }] : [])
+                      const prodBatches = getBatchOptions(p, itemWh)
                       const currentBatchNo = item.batch_no || item.batch || ""
-                      const selectedBatch = prodBatches.find((b) => b.batchNo === currentBatchNo) || (prodBatches.length > 0 ? prodBatches[0] : null)
+                      const selectedBatch = (item.batch_id && prodBatches.find((b) => batchKey(b) === item.batch_id)) || (prodBatches.filter((b) => b.batchNo === currentBatchNo).length === 1 ? prodBatches.find((b) => b.batchNo === currentBatchNo) : undefined)
                       const selectedBatchQty = selectedBatch?.qty !== undefined ? selectedBatch.qty : avail
 
                       return (
@@ -2870,7 +2739,7 @@ function resolveWarehouseCode(rawWh: string | undefined, warehousesList: Array<{
                             >
                               <option value="">Select item</option>
                               {scopedProducts.map((prod) => (
-                                <option key={prod.id} value={prod.id}>{prod.name}</option>
+                                <option key={prod.id} value={prod.id} disabled={warehouseAvailable(prod, itemWh) <= 0}>{prod.name} · {prod.sku}{warehouseAvailable(prod, itemWh) <= 0 ? " (Unavailable)" : ""}</option>
                               ))}
                             </select>
                             <div className="mt-1 flex flex-col gap-0.5 text-[10px]">
@@ -2891,18 +2760,18 @@ function resolveWarehouseCode(rawWh: string | undefined, warehousesList: Array<{
                             ) : (
                               <div className="min-w-0">
                                 <select
-                                  value={currentBatchNo}
+                                  value={selectedBatch ? batchKey(selectedBatch) : currentBatchNo}
                                   onChange={(e) => handleOrderItemChange(index, "batch_no", e.target.value, true)}
                                   className="w-full px-2 py-1.5 rounded-lg bg-zinc-50 border border-zinc-200 text-xs font-bold font-mono focus:border-emerald-600 focus:outline-none cursor-pointer truncate"
                                 >
                                   <option value="">Select batch</option>
                                   {prodBatches.map((b) => (
-                                    <option key={b.id || b.batchNo} value={b.batchNo}>
+                                    <option key={batchKey(b)} value={batchKey(b)} disabled={!batchAvailable(b)}>
                                       {b.batchNo} {b.qty !== undefined ? `(${b.qty})` : ""} {b.expiry ? `· ${b.expiry}` : ""}
                                     </option>
                                   ))}
-                                  {currentBatchNo && !prodBatches.some((b) => b.batchNo === currentBatchNo) && (
-                                    <option value={currentBatchNo}>{currentBatchNo}</option>
+                                  {currentBatchNo && !selectedBatch && (
+                                    <option value={selectedBatch ? batchKey(selectedBatch) : currentBatchNo}>{currentBatchNo}</option>
                                   )}
                                 </select>
                                 {selectedBatch && (

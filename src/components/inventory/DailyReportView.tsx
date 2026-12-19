@@ -236,7 +236,8 @@ export function DailyReportView({ mode = "inventory", initialReportDate, initial
         }
         await exportDailyReportPdf(selectedDays, `Daily_Report_${parentKey || today}.pdf`)
       } else {
-        const data = supplierData ?? await fetchSupplierStockReport()
+        const data = await fetchSupplierStockReport()
+        setSupplierData(data)
         const groups = parentKey ? data.groups.filter((group) => group.supplierName === parentKey) : data.groups
         if (!groups.length) {
           showToast("No supplier stock to export", "warning")

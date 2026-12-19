@@ -119,7 +119,7 @@ export interface DailyReportQuery {
 }
 
 async function fetchDailyReportJson<T>(path: string, fallbackError: string): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, { headers: getAuthHeaders() })
+  const res = await fetch(`${API_BASE}${path}`, { headers: getAuthHeaders(), cache: "no-store" })
   const contentType = res.headers.get("content-type") || ""
   if (!res.ok) {
     const err = contentType.includes("application/json") ? await res.json().catch(() => ({})) : {}

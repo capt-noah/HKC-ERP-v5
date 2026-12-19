@@ -876,7 +876,12 @@ export async function getSupplierStockReport(user) {
     pool.query("SELECT id, name FROM suppliers"),
     pool.query(`
       SELECT sm.product_id, sm.warehouse_id, sm.batch_no, sm.source_batch_id, sm.movement_type,
-        sm.quantity, sm.party, sm.notes, sm.reference_type
+        sm.quantity, sm.party, sm.notes, sm.reference_type, sm.created_at,
+        EXISTS (
+          SELECT 1 FROM sales_issues issue
+          WHERE (issue.id = sm.reference_id OR issue.fs_no = sm.reference_id)
+            AND UPPER(issue.status) = 'POSTED'
+        ) AS posted_sale
       FROM stock_movements sm
     `),
   ])
@@ -896,7 +901,7 @@ export async function getSupplierStockReport(user) {
 
   function addLot(product, warehouse, batch, balance, useProductSupplier = true) {
     const key = keyFor(product.id, warehouse, batch.batch_no)
-    const lot = { key, product, warehouse, balance, net: 0, sold: 0, receiptSuppliers: new Set(), useProductSupplier }
+    const lot = { key, product, warehouse, balance, intake: null, sold: 0, receiptSuppliers: new Set(), useProductSupplier }
     lots.push(lot)
     return lot
   }
@@ -941,11 +946,10 @@ export async function getSupplierStockReport(user) {
     const category = classifyPharmaMovement(movement.movement_type)
     const qty = Math.abs(Number(movement.quantity || 0))
     const kind = String(movement.movement_type).toUpperCase()
-    const inflow = ["ADDED", "TRANSFER_IN", "RELEASE"].includes(category) || kind === "ADJUSTMENT_IN"
-    const outflow = ["SOLD", "TRANSFER_OUT", "QUARANTINE"].includes(category) || kind === "ADJUSTMENT_OUT"
-    if (kind !== "OPENING_BALANCE") lot.net += inflow ? qty : outflow ? -qty : Number(movement.quantity || 0)
-    if (category === "SOLD" && String(movement.reference_type).toUpperCase() === "SALES_ISSUE") lot.sold += qty
-    if (category === "ADDED") {
+    if (category === "SOLD" && movement.posted_sale && String(movement.reference_type).toUpperCase() === "SALES_ISSUE") lot.sold += qty
+    if (["RECEIPT", "INBOUND", "ENTRY", "OPENING_BALANCE"].includes(kind)) {
+      const date = String(movement.created_at || "")
+      if (qty > 0 && (!lot.intake || date < lot.intake.date)) lot.intake = { date, qty }
       const supplier = registeredSuppliers.get(supplierNameKey(movement.party)) || recordedReceiptSupplier(movement)
       if (supplier) lot.receiptSuppliers.add(supplierNameKey(supplier))
       if (supplier && !registeredSuppliers.has(supplierNameKey(supplier))) registeredSuppliers.set(supplierNameKey(supplier), supplier)
@@ -967,9 +971,7 @@ export async function getSupplierStockReport(user) {
     const rowKey = JSON.stringify([product.id, warehouse.canonicalKey, unit])
     const row = group.rows.get(rowKey) || { id: rowKey, item: product.name, warehouse: warehouse.warehouseCode, unit, opening: 0, sold: 0, balance: 0 }
     const divisor = Math.max(1, pack)
-    const opening = lot.balance - lot.net
-    // A negative reconstructed opening signals that the available ledger and on-hand stock disagree.
-    row.opening = row.opening === null || opening < -0.00001 ? null : row.opening + Math.max(0, opening) / divisor
+    row.opening = row.opening === null || !lot.intake ? null : row.opening + lot.intake.qty / divisor
     row.sold += lot.sold / divisor
     row.balance += lot.balance / divisor
     group.rows.set(rowKey, row)

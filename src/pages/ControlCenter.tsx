@@ -1,3 +1,4 @@
+import { CustomerCreditStatus } from "@/components/sales/CustomerCreditStatus"
 import { useEffect, useMemo, useState, useCallback } from "react"
 import { useNavigate, useSearchParams } from "react-router-dom"
 import {
@@ -2949,6 +2950,9 @@ export default function ControlCenter() {
                     <Building2 className="size-3 text-zinc-500" /> Customer Information
                   </p>
                   <p className="text-sm font-black text-zinc-950">{viewModalOrder.customer}</p>
+                  {String(viewModalOrder.paymentType).toLowerCase() === "credit" && (
+                    <CustomerCreditStatus customerId={viewModalOrder.customerId} customerName={viewModalOrder.customer} />
+                  )}
                   <div className="space-y-1 text-xs text-zinc-600 font-medium">
                     {viewModalOrder.customerPhone && (
                       <p className="flex items-center gap-1.5">

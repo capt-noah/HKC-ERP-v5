@@ -1,8 +1,8 @@
 import type { SupplierStockRow } from "./dailyReportApi"
 
-export const supplierStockColumns = ["", "Item", "B. Stock", "Sold", "Balance"]
+export const supplierStockColumns = ["", "Item", "Initial Stock", "Sold", "Balance"]
 export const dailySalesColumns = ["Date of sales", "Item name", "QTY", "UOM", "Cart", "Unit Price", "Total", "Pay amnt", "Customer", "FS Number", "Remark"]
-export const supplierStockPeriodNote = "B. Stock is the opening balance before recorded movements. Balance includes receipts, transfers, and adjustments. A dash in B. Stock means it could not be verified."
+export const supplierStockPeriodNote = "Initial Stock is the first recorded intake for each lot. Balance is current available stock. A dash indicates missing intake history."
 
 export function reportDate(date: string): string {
   const [year, month, day] = date.split("-")
