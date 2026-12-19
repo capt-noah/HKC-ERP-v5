@@ -63,9 +63,9 @@ function SupplierStockSheet({ group }: { group: SupplierStockGroup }) {
                 <tr key={row.id} className={sheetRow}>
                   <td className={cn(sheetNumber, "text-zinc-400")}>{index + 1}</td>
                   <th scope="row" className={cn(sheetCell, "text-left font-bold")}>{row.item}</th>
-                  <td className={sheetNumber}>{reportStockQuantity(row.opening, row.unit)}</td>
-                  <td className={cn(sheetNumber, "font-bold text-rose-700")}>{reportStockQuantity(row.sold, row.unit)}</td>
-                  <td className={cn(sheetNumber, "font-bold")}>{reportStockQuantity(row.balance, row.unit)}</td>
+                  <td className={sheetNumber}>{reportStockQuantity(row.opening)}</td>
+                  <td className={cn(sheetNumber, "font-bold text-rose-700")}>{reportStockQuantity(row.sold)}</td>
+                  <td className={cn(sheetNumber, "font-bold")}>{reportStockQuantity(row.balance)}</td>
                 </tr>
               ))}
             </tbody>

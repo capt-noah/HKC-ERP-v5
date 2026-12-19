@@ -43,6 +43,6 @@ export function groupDailySalesByCustomer(rows: DailySalesRow[]) {
   return [...groups.values()]
 }
 
-export function reportStockQuantity(value: number | null, unit?: string) {
-  return value === null ? "–" : [reportQty(value), unit].filter(Boolean).join(" ")
+export function reportStockQuantity(value: number | null) {
+  return value === null ? "–" : reportQty(value)
 }

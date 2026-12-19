@@ -347,9 +347,9 @@ export async function exportSupplierStockReportPdf(report: SupplierStockReport, 
       const lines = section.rows.map((row, index) => prepareSheetRow([
           { text: String(index + 1), align: "right" },
           { text: row.item },
-          { text: reportStockQuantity(row.opening, row.unit), align: "right" },
-          { text: reportStockQuantity(row.sold, row.unit), align: "right", bold: true, color: soldInk },
-          { text: reportStockQuantity(row.balance, row.unit), align: "right", bold: true },
+          { text: reportStockQuantity(row.opening), align: "right" },
+          { text: reportStockQuantity(row.sold), align: "right", bold: true, color: soldInk },
+          { text: reportStockQuantity(row.balance), align: "right", bold: true },
       ], columns, font, bold, 11))
       if (top - headingHeight - (lines[0]?.height ?? 0) < 35) {
         page = pdfDoc.addPage([width, height])
