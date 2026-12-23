@@ -150,6 +150,7 @@ export interface Invoice {
   voucher_no?: string
   customer_id?: string
   customer_name: string
+  another_customer_name?: string | null
   supplier_id?: string
   supplier_name?: string
   issue_date: string
@@ -224,6 +225,7 @@ export interface Payment {
   purchase_order_id?: string | null
   customer_id?: string | null
   customer_name?: string | null
+  another_customer_name?: string | null
   supplier_id?: string | null
   supplier_name?: string | null
   amount: number

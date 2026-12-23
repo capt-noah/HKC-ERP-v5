@@ -91,8 +91,13 @@ function DailySheet({ day }: { day: DailySalesDay }) {
         {groupDailySalesByCustomer(day.rows).map((group) => (
           <tbody key={group.key}>
             <tr className="border-y border-emerald-700 bg-emerald-600 text-white">
-              <th colSpan={dailySalesColumns.length} scope="rowgroup" className="px-3 py-2 text-left text-xs font-extrabold">{group.customer}</th>
+              <th colSpan={dailySalesColumns.length} scope="rowgroup" className="px-3 py-2 text-left text-xs font-extrabold">{group.licenseHolder ? `Another customer: ${group.customer}` : group.customer}</th>
             </tr>
+            {group.licenseHolder && (
+              <tr className="border-b border-emerald-200 bg-emerald-50 text-zinc-700">
+                <td colSpan={dailySalesColumns.length} className="px-3 py-2 text-xs">Trade-license holder: {group.licenseHolder}</td>
+              </tr>
+            )}
               {group.rows.map((row) => (
                 <tr key={row.id} className={sheetRow}>
                   <td className={cn(sheetCell, "whitespace-nowrap font-mono text-zinc-600")}>{reportDate(row.date)}</td>
@@ -103,7 +108,7 @@ function DailySheet({ day }: { day: DailySalesDay }) {
                   <td className={sheetNumber}>{formatMoney(row.unitPrice)}</td>
                   <td className={cn(sheetNumber, "font-bold")}>{formatMoney(row.total)}</td>
                   <td className={sheetNumber}>{row.payAmount > 0 ? formatMoney(row.payAmount) : "–"}</td>
-                  <td className={sheetCell}>{row.customer}</td>
+                  <td className={sheetCell}>{group.customer}</td>
                   <td className={cn(sheetCell, "break-words font-mono text-zinc-600")}>{row.fsNumber}</td>
                   <td className={cn(sheetCell, "break-words text-zinc-600")}>{row.remark}</td>
                 </tr>

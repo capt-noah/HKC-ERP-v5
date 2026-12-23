@@ -118,8 +118,9 @@ export function DailyReportTransactionDetail({
               ["Mfg / Expiry Date", `${detailTx.mfgDate || "—"} / ${detailTx.expiryDate || "—"}`],
               [
                 detailTx.category === "SOLD" ? "Customer" : detailTx.category === "ADDED" ? "Supplier" : "Counterparty",
-                detailTx.party || detailTx.supplierName || "—",
+                detailTx.anotherCustomerName || detailTx.party || detailTx.supplierName || "—",
               ],
+              ...(detailTx.anotherCustomerName ? [["Trade-license holder", detailTx.party]] : []),
               ["Item Supplier", detailTx.supplierName || "—"],
               [
                 "Reference / FS No",

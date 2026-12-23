@@ -1,3 +1,4 @@
+import { customerDisplayName } from "@/lib/anotherCustomer"
 import { CustomerCreditStatus } from "@/components/sales/CustomerCreditStatus"
 import { useEffect, useMemo, useState, useCallback } from "react"
 import { useNavigate, useSearchParams } from "react-router-dom"
@@ -570,7 +571,7 @@ export default function ControlCenter() {
     return (salesOrders || []).filter((so) => {
       if (!so) return false
       const soId = (so.id || "").toLowerCase()
-      const soCustomer = (so.customer || (so as any).customer_name || "").toLowerCase()
+      const soCustomer = customerDisplayName(so.customer || (so as any).customer_name, so.another_customer_name).toLowerCase()
       const soWh = (so.warehouse || (so as any).warehouse_id || "").toLowerCase()
       const soSalesPerson = (so.salesPerson || (so as any).sales_person || "").toLowerCase()
       const q = (approvalSearch || "").toLowerCase()
@@ -2564,7 +2565,7 @@ export default function ControlCenter() {
                                 </td>
 
                                 <td className="py-4 px-4">
-                                  <span className="font-bold text-zinc-900 block">{so.customer || (so as any).customer_name || "Customer"}</span>
+                                  <span className="font-bold text-zinc-900 block">{customerDisplayName(so.customer || (so as any).customer_name, so.another_customer_name)}</span>
                                   {(() => {
                                     const displayDesc = getDisplayDescription(so)
                                     return displayDesc ? (
@@ -2787,7 +2788,7 @@ export default function ControlCenter() {
               </div>
               <div className="flex justify-between items-center">
                 <span className="text-zinc-500 font-bold">Customer:</span>
-                <span className="font-bold text-zinc-900 truncate max-w-[200px]">{approveModalOrder.customer}</span>
+                <span className="font-bold text-zinc-900 truncate max-w-[200px]">{customerDisplayName(approveModalOrder.customer, approveModalOrder.another_customer_name)}</span>
               </div>
               <div className="flex justify-between items-center">
                 <span className="text-zinc-500 font-bold">Warehouse & Terms:</span>
@@ -2949,7 +2950,7 @@ export default function ControlCenter() {
                   <p className="text-[10px] font-black uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
                     <Building2 className="size-3 text-zinc-500" /> Customer Information
                   </p>
-                  <p className="text-sm font-black text-zinc-950">{viewModalOrder.customer}</p>
+                  <p className="text-sm font-black text-zinc-950">{customerDisplayName(viewModalOrder.customer, viewModalOrder.another_customer_name)}</p>
                   <CustomerCreditStatus customerId={viewModalOrder.customerId} customerName={viewModalOrder.customer} />
                   <div className="space-y-1 text-xs text-zinc-600 font-medium">
                     {viewModalOrder.customerPhone && (

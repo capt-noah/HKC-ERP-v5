@@ -1,3 +1,4 @@
+import { canonicalPharmaAlias } from "../../../server/modules/inventory/pharmaProductNames.js"
 import { useState, useEffect, useMemo, Fragment } from "react"
 import { useSearchParams } from "react-router-dom"
 import { 
@@ -1998,7 +1999,7 @@ export default function StockProducts() {
                 <div className="grid gap-4 md:grid-cols-2 mt-4 text-xs font-semibold">
                   <label className="space-y-1">
                     <span className="block text-[11px] font-black uppercase text-zinc-500">Item Name</span>
-                    <input value={editForm.name} onChange={(e) => updateEditForm({ name: e.target.value })} className="h-11 w-full rounded-xl border border-zinc-200 px-3 text-xs" />
+                    <input value={editForm.name} onChange={(e) => updateEditForm({ name: e.target.value })} onBlur={() => { const name = !isEditWH1 && canonicalPharmaAlias(editForm.name); if (name) updateEditForm({ name }) }} className="h-11 w-full rounded-xl border border-zinc-200 px-3 text-xs" />
                   </label>
                   <label className="space-y-1">
                     <span className="block text-[11px] font-black uppercase text-zinc-500">{isEditWH1 ? "ID / SKU" : "SKU / Card No"}</span>
@@ -2366,6 +2367,7 @@ export default function StockProducts() {
                         value={addDescription}
                         disabled={!!selectedExistingProduct}
                         onChange={(e) => setAddDescription(e.target.value)}
+                        onBlur={() => { const name = !isWH1Form && canonicalPharmaAlias(addDescription); if (name) setAddDescription(name) }}
                         className="h-11 w-full rounded-xl border border-zinc-200 px-3 text-xs outline-none focus:border-emerald-500"
                       />
                     </div>

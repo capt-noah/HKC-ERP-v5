@@ -1,3 +1,5 @@
+import { displayPharmaOrderItems } from "../modules/inventory/displayPharmaOrderItems.js"
+import { attachAnotherCustomer, normalizeAnotherCustomer } from "../modules/sales/anotherCustomer.js"
 import { pool, db } from "./client.js"
 import * as schema from "./schema/index.js"
 import crypto from "node:crypto"
@@ -76,6 +78,10 @@ export function getDrizzleTable(tableName) {
 
 
 // ── Native Resilient MySQL CRUD Methods (Direct Pool Connection for Maximum Compatibility) ──
+
+function decorateRows(table, rows) {
+  return table === "sales_orders" ? displayPharmaOrderItems(rows) : attachAnotherCustomer(table, rows)
+}
 
 export async function drizzleListRows({ resource, query = {} }) {
   if (!resource || !resource.table) {
@@ -211,7 +217,7 @@ export async function drizzleListRows({ resource, query = {} }) {
       rows = res
     }
 
-    return { status: 200, body: rows.map((r) => unwrapRow(r, resource.storage)) }
+    return { status: 200, body: (await decorateRows(tableName, rows)).map((r) => unwrapRow(r, resource.storage)) }
   } catch (err) {
     console.error(`[MYSQL LIST ERROR] ${tableName}:`, err)
     return { status: 500, body: { error: `Failed to list ${tableName}`, message: err.message } }
@@ -232,7 +238,7 @@ export async function drizzleGetRow({ resource, id }) {
     // 1. Direct primary key query
     const [rows] = await pool.query(`SELECT * FROM \`${tableName}\` WHERE id = ? LIMIT 1`, [cleanId])
     if (Array.isArray(rows) && rows.length > 0) {
-      return { status: 200, body: unwrapRow(rows[0], resource.storage) }
+      return { status: 200, body: unwrapRow((await decorateRows(tableName, rows))[0], resource.storage) }
     }
 
     // 2. Dynamic multi-identifier column fallback
@@ -260,7 +266,7 @@ export async function drizzleGetRow({ resource, id }) {
       try {
         const [altRows] = await pool.query(`SELECT * FROM \`${tableName}\` WHERE \`${col}\` = ? LIMIT 1`, [cleanId])
         if (Array.isArray(altRows) && altRows.length > 0) {
-          return { status: 200, body: unwrapRow(altRows[0], resource.storage) }
+          return { status: 200, body: unwrapRow((await decorateRows(tableName, altRows))[0], resource.storage) }
         }
       } catch {}
     }
@@ -403,6 +409,9 @@ export async function drizzleCreateRow({ resource, body }) {
     } else {
       const validCols = await getTableColumns(tableName)
       const normalizedBody = normalizeBodyToDbColumns(body, validCols)
+      if (tableName === "sales_orders" && Object.hasOwn(normalizedBody, "another_customer_name")) {
+        normalizedBody.another_customer_name = normalizeAnotherCustomer(normalizedBody.another_customer_name, normalizedBody.customer_name)
+      }
       if (!normalizedBody.id) normalizedBody.id = id
 
       const fields = Object.keys(normalizedBody).filter(
@@ -544,6 +553,9 @@ export async function drizzleUpdateRow({ resource, id, body }) {
 
       const validCols = await getTableColumns(tableName)
       const normalizedBody = normalizeBodyToDbColumns(body, validCols)
+      if (tableName === "sales_orders" && Object.hasOwn(normalizedBody, "another_customer_name")) {
+        normalizedBody.another_customer_name = normalizeAnotherCustomer(normalizedBody.another_customer_name, normalizedBody.customer_name)
+      }
 
       const fields = Object.keys(normalizedBody).filter(
         (k) => k !== "id" && k !== "created_at" && (!validCols || validCols.has(k))

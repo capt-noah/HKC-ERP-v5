@@ -1,3 +1,4 @@
+import { canonicalPharmaAlias, displayPharmaName } from "./pharmaProductNames.js"
 import { getCreditReceived, loadCreditReceiptTotals } from "../sales/creditReceipts.js"
 import { pool } from "../../db/client.js"
 import { getAllWarehouses } from "../../utils/warehouseUtils.js"
@@ -119,6 +120,7 @@ export async function getDailyReportTransactions(query = {}, user = null) {
       si.status AS si_status,
       si.sale_date AS si_sale_date,
       si.customer_name AS si_customer_name,
+      si.another_customer_name AS si_another_customer_name,
       si.payment_type AS si_payment_type,
       si.sales_order_id AS si_sales_order_id
     FROM stock_movements sm
@@ -146,6 +148,7 @@ export async function getDailyReportTransactions(query = {}, user = null) {
       si.status AS si_status,
       si.sale_date AS si_sale_date,
       si.customer_name AS si_customer_name,
+      si.another_customer_name AS si_another_customer_name,
       si.payment_type AS si_payment_type,
       si.sales_order_id AS si_sales_order_id
     FROM export_warehouse_movements ewm
@@ -425,6 +428,7 @@ export async function getDailyReportTransactions(query = {}, user = null) {
         supplierId: r.prod_supplier_id || null,
         supplierName: resolvedSupplier,
         party: resolvedParty,
+        anotherCustomerName: isSale ? r.si_another_customer_name || undefined : undefined,
         unitCost,
         sellingPrice,
         unitPrice,
@@ -498,6 +502,7 @@ export async function getDailyReportTransactions(query = {}, user = null) {
         supplierId: r.prod_supplier_id || null,
         supplierName: category === "ADDED" ? (r.party_name || r.prod_supplier_name || "") : (r.prod_supplier_name || ""),
         party: resolvedParty,
+        anotherCustomerName: isSale ? r.si_another_customer_name || undefined : undefined,
         unitCost,
         sellingPrice,
         unitPrice,
@@ -796,7 +801,7 @@ export async function getDailySalesReport(user) {
     pool.query(`
       SELECT line.id, line.sales_issue_id, line.item_name, line.quantity, line.unit_price,
         line.total_price, line.amount, issue.sale_date, issue.created_at, issue.warehouse_id,
-        issue.fs_no, issue.reference_no, issue.customer_id, issue.customer_name, issue.payment_type,
+        issue.fs_no, issue.reference_no, issue.customer_id, issue.customer_name, issue.another_customer_name, issue.payment_type,
         issue.amount_paid, issue.net_receivable, issue.total_amount,
         COALESCE(pharma.name, commodity.name) AS product_name,
         COALESCE(pharma.unit, commodity.unit) AS unit, pharma.quantity_per_pack
@@ -847,7 +852,7 @@ export async function getDailySalesReport(user) {
       day.rows.push({
         id: line.id,
         date,
-        itemName: line.item_name || line.product_name || "Unknown item",
+        itemName: displayPharmaName(line.item_name, line.product_name) || "Unknown item",
         qty,
         uom: line.unit || "Unit",
         cartons: lineCartons,
@@ -856,6 +861,7 @@ export async function getDailySalesReport(user) {
         payAmount: (nextAllocated - allocated) / 100,
         customer: line.customer_name || "",
         customerId: line.customer_id || undefined,
+        anotherCustomerName: line.another_customer_name || undefined,
         fsNumber: line.fs_no || line.sales_issue_id,
         remark: line.reference_no === line.fs_no ? "" : line.reference_no || "",
       })
@@ -971,9 +977,12 @@ export async function getSupplierStockReport(user) {
     const group = groups.get(groupKey) || { supplierName, rows: new Map() }
     groups.set(groupKey, group)
     const unit = product.unit || "Unit"
-    const rowKey = JSON.stringify([product.id, warehouse.canonicalKey, unit])
+    const item = canonicalPharmaAlias(product.name) || product.name
+    // Lot attribution uses product IDs above. Combine compatible rows only at display time.
+    const nameKey = String(item || "").normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase()
+    const rowKey = JSON.stringify([nameKey || product.id, warehouse.canonicalKey, unit.trim().toLowerCase()])
     const row = group.rows.get(rowKey) || {
-      id: rowKey, item: product.name, warehouse: warehouse.warehouseCode, unit,
+      id: rowKey, item, warehouse: warehouse.warehouseCode, unit,
       opening: 0, sold: 0, balance: 0,
     }
     row.opening = row.opening === null || !lot.intake ? null : row.opening + lot.intake.qty

@@ -81,6 +81,7 @@ export function useCustomerReceivables(enabled = true) {
                 reference_no: inv.sales_order_id || inv.sales_issue_id || "",
                 sale_date: inv.issue_date || "",
                 customer_name: inv.customer_name || "Customer",
+                another_customer_name: inv.another_customer_name,
                 payment_type: inv.payment_terms || "Credit",
                 calculatedTotal: total,
                 calculatedPaid: paid,
@@ -109,6 +110,7 @@ export function useCustomerReceivables(enabled = true) {
                 reference_no: si.reference_no || "",
                 sale_date: si.sale_date || "",
                 customer_name: si.customer_name || "Customer",
+                another_customer_name: si.another_customer_name,
                 payment_type: si.payment_type || "Credit",
                 calculatedTotal: totalAmount,
                 calculatedPaid: amountPaid,
@@ -236,7 +238,7 @@ export const CustomerReceivablesSection: React.FC<CustomerReceivablesSectionProp
       if (search.trim()) {
         const q = search.toLowerCase().trim()
         const matchName = g.customer_name.toLowerCase().includes(q)
-        const matchRecord = g.records.some((r) => r.fs_no.toLowerCase().includes(q) || (r.reference_no && r.reference_no.toLowerCase().includes(q)))
+        const matchRecord = g.records.some((r) => r.another_customer_name?.toLowerCase().includes(q) || r.fs_no.toLowerCase().includes(q) || (r.reference_no && r.reference_no.toLowerCase().includes(q)))
         if (!matchName && !matchRecord) return false
       }
 

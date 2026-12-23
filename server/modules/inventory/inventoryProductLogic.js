@@ -1,3 +1,4 @@
+import { canonicalPharmaAlias } from "./pharmaProductNames.js"
 import { pool } from "../../db/client.js"
 import { withTransaction } from "../../db/transactionHelper.js"
 import { getTableColumns, normalizeBodyToDbColumns, sanitizeSqlValue, unwrapRow } from "../../db/dbUtils.js"
@@ -230,6 +231,9 @@ export async function createProduct(body = {}) {
   const prodId = body.id || (isExport ? `EXP-${Date.now()}` : `P-${Date.now()}`)
   const validCols = await getTableColumns(targetTable)
   const normalized = normalizeBodyToDbColumns({ ...body, id: prodId, warehouse_id: warehouseId }, validCols)
+  if (!isExport && typeof normalized.name === "string") {
+    normalized.name = canonicalPharmaAlias(normalized.name) || normalized.name
+  }
 
   // Compute totalStockValue & validate non-negative values
   const qty = Number(normalized.quantity ?? normalized.total_quantity ?? 0)
@@ -420,6 +424,9 @@ export async function updateProduct(id, updates = {}) {
   const isExport = targetTable === "export_products"
   const validCols = await getTableColumns(targetTable)
   const normalized = normalizeBodyToDbColumns(updates, validCols)
+  if (!isExport && typeof normalized.name === "string") {
+    normalized.name = canonicalPharmaAlias(normalized.name) || normalized.name
+  }
 
   return await withTransaction(async (conn) => {
     // 1. Fetch current product state

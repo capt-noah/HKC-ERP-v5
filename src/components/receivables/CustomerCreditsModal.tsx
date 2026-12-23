@@ -1,3 +1,4 @@
+import { customerDisplayName } from "@/lib/anotherCustomer"
 import React, { useEffect } from "react"
 import { createPortal } from "react-dom"
 import { useNavigate } from "react-router-dom"
@@ -9,6 +10,7 @@ export interface CustomerCreditItem {
   reference_no?: string
   sale_date?: string
   customer_name: string
+  another_customer_name?: string | null
   payment_type?: string
   calculatedTotal: number
   calculatedPaid: number
@@ -190,6 +192,9 @@ export const CustomerCreditsModal: React.FC<CustomerCreditsModalProps> = ({
                     )}
                   </div>
 
+                  {rec.another_customer_name && (
+                    <p className="text-xs font-semibold text-zinc-700">{customerDisplayName(rec.customer_name, rec.another_customer_name)}</p>
+                  )}
                   <div className="flex items-center gap-3 text-xs text-zinc-500 flex-wrap">
                     {rec.sale_date && (
                       <span className="flex items-center gap-1 font-medium">

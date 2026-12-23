@@ -1,3 +1,5 @@
+import { displayPharmaName } from "../inventory/pharmaProductNames.js"
+import { normalizeAnotherCustomer } from "./anotherCustomer.js"
 import { getCreditReceived, loadCreditReceiptTotals } from "./creditReceipts.js"
 import { availableBatchesForProduct, calculateAmount, creditSettlement, SalesStockConflict, salesWarehouseKey, selectPharmaIssueLots, suggestSalesIssueReference, validateSalesIssueDraft } from "./salesIssueLogic.js"
 import { getResource } from "../../db/resourceRegistry.js"
@@ -159,7 +161,7 @@ export async function listSalesIssues(query = {}) {
           sales_issue_id: issueId,
           item_id: item.item_id || item.product_id || item.id,
           product_id: item.product_id || item.item_id || item.id,
-          item_name: item.item_name || item.product_name || matchedProd?.name || item.name || "Item",
+          item_name: displayPharmaName(item.item_name || item.product_name || item.name, matchedProd?.name) || "Item",
           batch_id: item.batch_id || item.batch_no || item.batch_number || item.batch || "BATCH-MAIN",
           batch_no: item.batch_no || item.batch_id || item.batch_number || item.batch || "BATCH-MAIN",
           packaging_unit: item.packaging_unit || item.packagingUnit || item.unit || matchedProd?.unit || "Box",
@@ -230,6 +232,7 @@ export async function listSalesIssues(query = {}) {
         issue_date: sale_date,
         issueDate: sale_date,
         customer_name,
+        another_customer_name: issue.another_customer_name ?? null,
         customer: customer_name,
         customer_id,
         customerId: customer_id,
@@ -268,6 +271,7 @@ export async function listSalesIssues(query = {}) {
         (i.fs_no && i.fs_no.toLowerCase().includes(q)) ||
         (i.reference_no && i.reference_no.toLowerCase().includes(q)) ||
         (i.customer_name && i.customer_name.toLowerCase().includes(q)) ||
+        (i.another_customer_name && i.another_customer_name.toLowerCase().includes(q)) ||
         (i.items && i.items.some((it) => it.item_name && it.item_name.toLowerCase().includes(q)))
       )
     }
@@ -484,7 +488,7 @@ export async function getSalesIssue(id) {
           sales_issue_id: primaryId,
           item_id: item.item_id || item.product_id || item.id,
           product_id: item.product_id || item.item_id || item.id,
-          item_name: item.item_name || item.product_name || matchedProd?.name || item.name || "Item",
+          item_name: displayPharmaName(item.item_name || item.product_name || item.name, matchedProd?.name) || "Item",
           batch_id: item.batch_id || item.batch_no || item.batch_number || item.batch || "BATCH-MAIN",
           batch_no: item.batch_no || item.batch_id || item.batch_number || item.batch || "BATCH-MAIN",
           packaging_unit: item.packaging_unit || item.packagingUnit || item.unit || matchedProd?.unit || "Box",
@@ -549,6 +553,7 @@ export async function getSalesIssue(id) {
         issue_date: sale_date,
         issueDate: sale_date,
         customer_name,
+        another_customer_name: issue.another_customer_name ?? null,
         customer: customer_name,
         customer_id,
         customerId: customer_id,
@@ -1033,17 +1038,24 @@ export async function createSalesIssue(input, existingId = null, existingConn = 
         }
       }
 
+      let anotherCustomer = input?.another_customer_name
+      if (anotherCustomer === undefined && sales_order_id) {
+        const [[order]] = await conn.query("SELECT another_customer_name FROM sales_orders WHERE id = ?", [sales_order_id])
+        anotherCustomer = order?.another_customer_name
+      }
+      doc.another_customer_name = normalizeAnotherCustomer(anotherCustomer, customer_name)
+
       // 1. Save Header
       await conn.query(
         `INSERT INTO \`sales_issues\` (
           id, fs_no, reference_no, sales_order_id, issue_number, sale_date,
-          customer_id, customer_name, warehouse_id, payment_type, status,
+          customer_id, customer_name, another_customer_name, warehouse_id, payment_type, status,
           total_quantity, total_amount, subtotal_amount, tax_amount,
           tax_rule_id, vat_rate, apply_wht, wht_rate, wht_amount, net_receivable,
           amount_paid, balance_due, settlement_status,
           payment_status, payment_method, account_entries, created_by, posted_by,
           created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(3), NOW(3))
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(3), NOW(3))
         ON DUPLICATE KEY UPDATE
           fs_no = VALUES(fs_no),
           reference_no = VALUES(reference_no),
@@ -1052,6 +1064,7 @@ export async function createSalesIssue(input, existingId = null, existingConn = 
           sale_date = VALUES(sale_date),
           customer_id = VALUES(customer_id),
           customer_name = VALUES(customer_name),
+          another_customer_name = VALUES(another_customer_name),
           warehouse_id = VALUES(warehouse_id),
           payment_type = VALUES(payment_type),
           status = VALUES(status),
@@ -1081,6 +1094,7 @@ export async function createSalesIssue(input, existingId = null, existingConn = 
           sale_date,
           customer_id,
           customer_name,
+          doc.another_customer_name,
           warehouse_id,
           payment_type,
           String(doc.status).toLowerCase() === "posted" ? "Draft" : doc.status,
@@ -1149,6 +1163,7 @@ export async function createSalesIssue(input, existingId = null, existingConn = 
     })
   } catch (err) {
     if (err instanceof SalesStockConflict) return { status: 409, body: { error: err.message } }
+    if (err.status === 400) return { status: 400, body: { error: err.message } }
     logger.error("Sales Issue creation failed", { fsNo: fs_no, salesOrderId: sales_order_id, code: err.code, message: err.message })
     return { status: 500, body: { error: "Failed to create sales issue", message: err.message } }
   }
@@ -1169,6 +1184,9 @@ export async function updateSalesIssue(input, id, existingConn = null) {
 
       const existing = existingRows[0]
       const posted = String(existing.status).toUpperCase() === "POSTED"
+      const anotherCustomer = posted || input?.another_customer_name === undefined
+        ? existing.another_customer_name ?? null
+        : normalizeAnotherCustomer(input.another_customer_name, input?.customer_name || existing.customer_name)
       const items = !posted && Array.isArray(input?.items) ? input.items : []
       const total_quantity = items.length ? items.reduce((sum, item) => sum + Number(item.quantity || item.qty || 0), 0) : Number(existing.total_quantity || 0)
       const itemTotal = items.reduce((sum, item) => sum + Number(item.amount || (item.quantity * item.unit_price) || 0), 0)
@@ -1244,6 +1262,7 @@ export async function updateSalesIssue(input, id, existingConn = null) {
           sale_date = ?,
           customer_id = ?,
           customer_name = ?,
+          another_customer_name = ?,
           warehouse_id = ?,
           payment_type = ?,
           status = ?,
@@ -1273,6 +1292,7 @@ export async function updateSalesIssue(input, id, existingConn = null) {
           input?.sale_date || existing.sale_date || new Date().toISOString().split("T")[0],
           input?.customer_id || existing.customer_id || null,
           input?.customer_name || existing.customer_name || null,
+          anotherCustomer,
           warehouse_id || null,
           payment_type,
           input?.status || existing.status || "Draft",
@@ -1372,9 +1392,10 @@ export async function updateSalesIssue(input, id, existingConn = null) {
         }
       }
 
-      return { status: 200, body: { ...existing, ...input, total_quantity, total_amount: finalTotalAmount, items, savedToDb: true } }
+      return { status: 200, body: { ...existing, ...input, another_customer_name: anotherCustomer, total_quantity, total_amount: finalTotalAmount, items, savedToDb: true } }
     })
   } catch (err) {
+    if (err.status === 400) return { status: 400, body: { error: err.message } }
     logger.error("Sales Issue update failed", { issueId: id, code: err.code, message: err.message })
     return { status: 500, body: { error: "Failed to update sales issue", message: err.message } }
   }

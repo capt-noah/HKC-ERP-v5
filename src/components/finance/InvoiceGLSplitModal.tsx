@@ -1,3 +1,4 @@
+import { customerDisplayName } from "@/lib/anotherCustomer"
 import React, { useState, useEffect, useRef } from "react"
 import { X, Plus, Trash2, CheckCircle2, AlertTriangle, ArrowRightLeft, Sparkles, Layers, Box } from "lucide-react"
 import { useFinanceStore, type Invoice, type InvoiceGLDistributionLine } from "@/lib/financeStore"
@@ -734,7 +735,7 @@ export const InvoiceGLSplitModal: React.FC<InvoiceGLSplitModalProps> = ({
                 Split & Map General Ledger Accounts
               </h2>
               <p className="text-xs font-semibold text-zinc-500 mt-0.5">
-                Customer: <span className="text-zinc-800 font-bold">{invoice.customer_name}</span> &bull; Invoice Total: <span className="font-mono font-black text-emerald-700">ETB {invTotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+                Customer: <span className="text-zinc-800 font-bold">{customerDisplayName(invoice.customer_name, invoice.another_customer_name)}</span> &bull; Invoice Total: <span className="font-mono font-black text-emerald-700">ETB {invTotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
               </p>
             </div>
             <button

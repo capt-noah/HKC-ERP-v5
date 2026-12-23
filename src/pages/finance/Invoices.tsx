@@ -1,3 +1,4 @@
+import { customerDisplayName } from "@/lib/anotherCustomer"
 import { useState, useEffect, useMemo } from "react"
 import { useSearchParams } from "react-router-dom"
 import { 
@@ -137,7 +138,7 @@ export default function Invoices() {
         (status === "PARTIAL" && isPartiallyPaid)
 
       const q = search.toLowerCase().trim()
-      const party = (inv.customer_name || inv.supplier_name || "").toLowerCase()
+      const party = (inv.supplier_name || customerDisplayName(inv.customer_name, inv.another_customer_name)).toLowerCase()
       const matchSearch =
         !q ||
         (inv.invoice_number || "").toLowerCase().includes(q) ||
@@ -640,7 +641,7 @@ export default function Invoices() {
                       {activeInvoice.invoice_type === "Purchase" || activeInvoice.purchase_order_id ? "Vendor / Supplier" : "Billed To"}
                     </span>
                     <span className="font-bold text-zinc-950 mt-1 block">
-                      {activeInvoice.supplier_name || activeInvoice.customer_name || "—"}
+                      {activeInvoice.supplier_name || customerDisplayName(activeInvoice.customer_name, activeInvoice.another_customer_name)}
                     </span>
                   </div>
                   <div>
@@ -1272,7 +1273,7 @@ export default function Invoices() {
                 filteredInvoices.map((inv) => {
                   const isSelected = activeInvoice?.id === inv.id
                   const isPurchase = (inv.invoice_type || (inv.purchase_order_id ? "Purchase" : "Sales")) === "Purchase"
-                  const partyName = inv.supplier_name || inv.customer_name || "Partner"
+                  const partyName = inv.supplier_name || customerDisplayName(inv.customer_name, inv.another_customer_name)
                   const totalAmt = Number(inv.total_amount ?? inv.total ?? 0)
                   const paidAmt = Number(inv.amount_paid || 0)
                   const dueAmt = Number(inv.balance_due ?? Math.max(0, totalAmt - paidAmt))
@@ -1352,7 +1353,7 @@ export default function Invoices() {
           >
               <EditModalHeader
                 title="Record Payment Installment"
-                subtitle={`Invoice ${editingInvoice.invoice_number} • ${editingInvoice.customer_name}`}
+                subtitle={`Invoice ${editingInvoice.invoice_number} • ${customerDisplayName(editingInvoice.customer_name, editingInvoice.another_customer_name)}`}
                 onRequestDelete={() => setDeletingInvoice(editingInvoice)}
                 onClose={() => setIsEditModalOpen(false)}
                 deleteLabel="Delete"

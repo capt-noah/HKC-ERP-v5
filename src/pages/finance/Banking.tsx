@@ -1,3 +1,4 @@
+import { customerDisplayName } from "@/lib/anotherCustomer"
 import { useState, useEffect } from "react"
 import {
   CheckCircle2,
@@ -740,6 +741,17 @@ export default function Banking() {
 
               {/* Scrollable Body */}
               <div className="p-6 space-y-5 overflow-y-auto max-h-[calc(90vh-140px)]">
+                {matchedPayments.some((payment) => payment.another_customer_name) && (
+                  <section className="rounded-2xl border border-zinc-200 p-4 text-xs">
+                    <h3 className="mb-2 font-bold text-zinc-900">Linked payments</h3>
+                    {matchedPayments.map((payment) => (
+                      <div key={payment.id} className="flex justify-between gap-3 py-1">
+                        <span>{customerDisplayName(payment.customer_name || matchedInvoice?.customer_name, payment.another_customer_name)}</span>
+                        <span className="shrink-0 font-mono">{payment.currency || "ETB"} {Number(payment.amount).toLocaleString()}</span>
+                      </div>
+                    ))}
+                  </section>
+                )}
                 {/* Highlight Summary Card */}
                 <div className="rounded-2xl bg-gradient-to-br from-emerald-50/60 to-teal-50/40 border border-emerald-200/70 p-4 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                   <div>
@@ -783,7 +795,7 @@ export default function Banking() {
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
                       <div>
                         <span className="text-[10px] font-bold text-zinc-400 block">Customer</span>
-                        <span className="font-bold text-zinc-900 truncate block">{matchedInvoice.customer_name}</span>
+                        <span className="font-bold text-zinc-900 truncate block">{customerDisplayName(matchedInvoice.customer_name, matchedInvoice.another_customer_name)}</span>
                       </div>
                       <div>
                         <span className="text-[10px] font-bold text-zinc-400 block">Fiscal Sales No (FS No)</span>

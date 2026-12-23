@@ -1,3 +1,4 @@
+import { canonicalPharmaAlias } from "../../server/modules/inventory/pharmaProductNames.js"
 import ExcelJS from "exceljs"
 import type { Product, Customer } from "./erpStore"
 import type { SalesIssue } from "./salesIssuesApi"
@@ -85,9 +86,7 @@ export function groupRegulatoryProducts(products: Product[]) {
     if (seen.has(product.id)) continue
     seen.add(product.id)
     const normalized = product.name.normalize("NFKC").toUpperCase().replace(/[^\p{L}\p{N}%]+/gu, " ").trim()
-    const aliasKey = normalized.replace(/ /g, "")
-    const alias = /^(ASHINERO|ASHIENRO)BH$/.test(aliasKey) ? "ASHIENRO BH"
-      : /^(ASHINERO|ASHIENRO)(10%|%10)(ORAL)?$/.test(aliasKey) ? "ASHIENRO 10%" : null
+    const alias = canonicalPharmaAlias(product.name)
     const groupKey = alias || normalized || product.id
     const group = groups.get(groupKey) ?? { name: alias || product.name, members: [] }
     group.members.push(product)

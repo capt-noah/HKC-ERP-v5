@@ -29,6 +29,7 @@ export interface SalesIssue {
   sale_date: string
   customer_id: string
   customer_name: string
+  another_customer_name?: string | null
   warehouse_id: string
   payment_type: PaymentType
   status: SalesIssueStatus
@@ -140,6 +141,13 @@ export function updateSalesIssue(id: string, issue: Partial<SalesIssue> & { item
   return api<SalesIssue>(`/api/sales-issues/${encodeURIComponent(id)}`, {
     method: "PATCH",
     body: JSON.stringify(issue),
+  })
+}
+
+export function updatePostedIssueAnotherCustomer(id: string, name: string) {
+  return api<{ another_customer_name: string | null }>(`/api/sales-issues/${encodeURIComponent(id)}/another-customer`, {
+    method: "PATCH",
+    body: JSON.stringify({ another_customer_name: name }),
   })
 }
 

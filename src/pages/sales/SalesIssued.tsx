@@ -1,3 +1,6 @@
+import { AnotherCustomerField } from "@/components/sales/AnotherCustomerField"
+import { customerDisplayName } from "@/lib/anotherCustomer"
+import { updatePostedIssueAnotherCustomer } from "@/lib/salesIssuesApi"
 import { CustomerCreditStatus } from "@/components/sales/CustomerCreditStatus"
 import { useEffect, useMemo, useState, useRef } from "react"
 import { useSearchParams } from "react-router-dom"
@@ -214,6 +217,8 @@ export default function SalesIssued() {
   const [isLoadingReference, setIsLoadingReference] = useState(false)
   const [saleDate, setSaleDate] = useState("")
   const [customerName, setCustomerName] = useState("")
+  const [anotherCustomerName, setAnotherCustomerName] = useState("")
+  const [savingAnotherCustomer, setSavingAnotherCustomer] = useState(false)
   const [custTin, setCustTin] = useState("")
   const [warehouseId, setWarehouseId] = useState("")
   const [paymentType, setPaymentType] = useState<PaymentType>("Cash")
@@ -685,6 +690,7 @@ export default function SalesIssued() {
       setSelectedPsId(null)
       setSelectedPsOrder(null)
       setCustomerName("")
+      setAnotherCustomerName("")
       setCustTin("")
       setWarehouseId("")
       setPaymentType("Cash")
@@ -700,6 +706,7 @@ export default function SalesIssued() {
     setSelectedPsOrder(null)
     setSelectedSoId(so.id)
     setCustomerName(so.customer)
+    setAnotherCustomerName(so.another_customer_name || "")
     const matchedCust = erp.getCustomers().find(
       (c) => (c.name || "").toLowerCase() === (so.customer || "").toLowerCase() || c.id === so.customerId
     )
@@ -804,6 +811,7 @@ export default function SalesIssued() {
       setSelectedPsOrder(null)
       setSelectedSoId(null)
       setCustomerName("")
+      setAnotherCustomerName("")
       setCustTin("")
       setWarehouseId("")
       setReferenceOverride(null)
@@ -820,6 +828,7 @@ export default function SalesIssued() {
     setSelectedPsId(ps.id)
     setSelectedPsOrder(ps)
     setCustomerName(ps.client_company_name)
+    setAnotherCustomerName("")
     setCustTin("")
     setWarehouseId("EXP-WH Processing")
     setPaymentType("Cash")
@@ -1228,6 +1237,7 @@ export default function SalesIssued() {
     if (preselectedSo && preselectedSo.id) {
       setSelectedSoId(preselectedSo.id)
       setCustomerName(preselectedSo.customer)
+      setAnotherCustomerName(preselectedSo.another_customer_name || "")
       const matchedCust = erp.getCustomers().find(
         (c) => (c.name || "").toLowerCase() === (preselectedSo.customer || "").toLowerCase() || c.id === preselectedSo.customerId
       )
@@ -1294,6 +1304,7 @@ export default function SalesIssued() {
     } else {
       setSelectedSoId(null)
       setCustomerName("")
+      setAnotherCustomerName("")
       setCustTin("")
       setWarehouseId("")
       setPaymentType("Cash")
@@ -1333,6 +1344,7 @@ export default function SalesIssued() {
       setReferenceOverride(full.reference_no || "")
       setSaleDate(full.sale_date ? getLocalDateString(full.sale_date) : "")
       setCustomerName(full.customer_name || (full as any).customer || "")
+      setAnotherCustomerName(full.another_customer_name || "")
       const matchedCust = erp.getCustomers().find(
         (c) => (c.name || "").toLowerCase() === ((full.customer_name || (full as any).customer || "") as string).toLowerCase() || c.id === full.customer_id
       )
@@ -2287,6 +2299,7 @@ export default function SalesIssued() {
             sale_date: saleDate,
             customer_id: matchedCust?.id || (editing as any)?.customer_id || undefined,
             customer_name: customerName.trim(),
+            another_customer_name: anotherCustomerName.trim() || null,
             customer_tin: custTin.trim() || undefined,
             warehouse_id: canonicalWarehouseId(warehouseId),
             payment_type: paymentType,
@@ -2330,6 +2343,7 @@ export default function SalesIssued() {
             sale_date: saleDate,
             customer_id: matchedCust?.id || undefined,
             customer_name: customerName.trim(),
+            another_customer_name: anotherCustomerName.trim() || null,
             customer_tin: custTin.trim() || undefined,
             warehouse_id: canonicalWarehouseId(warehouseId),
             payment_type: paymentType,
@@ -2668,7 +2682,7 @@ export default function SalesIssued() {
                           <span className="text-zinc-400 font-bold italic">No items</span>
                         )}
                       </td>
-                      <td style={{ width: `${salesTable.colWidths.customer_name}px` }} className="px-3 py-3 text-xs font-bold text-zinc-700 truncate">{row.customer_name}</td>
+                      <td style={{ width: `${salesTable.colWidths.customer_name}px` }} className="px-3 py-3 text-xs font-bold text-zinc-700 truncate">{customerDisplayName(row.customer_name, row.another_customer_name)}</td>
                       
                       {/* Payment & Settlement Status */}
                       <td style={{ width: `${salesTable.colWidths.payment_status}px` }} className="px-3 py-3">
@@ -3285,9 +3299,10 @@ export default function SalesIssued() {
                     </span>
                   )}
                 </label>
-                <label>
-                  <span className="mb-1 block text-xs font-black uppercase text-zinc-500">Customer Name *</span>
+                <div>
+                  <label htmlFor="issue-customer-name" className="mb-1 block text-xs font-black uppercase text-zinc-500">Customer Name *</label>
                   <input 
+                    id="issue-customer-name"
                     list="customer-issue-suggestions"
                     disabled={isPostedEditing}
                     value={customerName} 
@@ -3326,7 +3341,27 @@ export default function SalesIssued() {
                       ⚠️ {issueFormErrors.customer}
                     </span>
                   )}
-                </label>
+                  <AnotherCustomerField value={anotherCustomerName} onChange={setAnotherCustomerName} disabled={isPostedEditing && !isSuperAdmin} />
+                  {isPostedEditing && isSuperAdmin && editing && anotherCustomerName.trim() !== (editing.another_customer_name || "") && (
+                    <button type="button" className="mt-2 text-xs font-semibold text-emerald-700 underline" disabled={savingAnotherCustomer}
+                      onClick={async () => {
+                        setSavingAnotherCustomer(true)
+                        try {
+                          const result = await updatePostedIssueAnotherCustomer(editing.id, anotherCustomerName)
+                          setAnotherCustomerName(result.another_customer_name || "")
+                          setEditing({ ...editing, another_customer_name: result.another_customer_name })
+                          setRows((current) => current.map((issue) => issue.id === editing.id ? { ...issue, another_customer_name: result.another_customer_name } : issue))
+                          showToast("Another customer updated", "success")
+                        } catch (error) {
+                          showToast(error instanceof Error ? error.message : "Could not update another customer", "warning")
+                        } finally {
+                          setSavingAnotherCustomer(false)
+                        }
+                      }}>
+                      Save another customer
+                    </button>
+                  )}
+                </div>
                 <label>
                   <span className="mb-1 block text-xs font-black uppercase text-zinc-500">Warehouse *</span>
                   <select 
@@ -4281,7 +4316,7 @@ export default function SalesIssued() {
                   </div>
                   <div>
                     <h3 className="text-base font-black text-zinc-900">Record Payment Installment</h3>
-                    <p className="text-xs text-zinc-500">{payingIssue.fs_no} • {payingIssue.customer_name}</p>
+                    <p className="text-xs text-zinc-500">{payingIssue.fs_no} • {customerDisplayName(payingIssue.customer_name, payingIssue.another_customer_name)}</p>
                   </div>
                 </div>
                 <button onClick={() => setPayingIssue(null)} className="text-zinc-400 hover:text-zinc-600 p-1 cursor-pointer">

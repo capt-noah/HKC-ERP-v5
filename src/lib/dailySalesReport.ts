@@ -25,13 +25,18 @@ export function supplierStockSections(rows: SupplierStockRow[]) {
 }
 
 export function groupDailySalesByCustomer(rows: DailySalesRow[]) {
-  const groups = new Map<string, { key: string; customer: string; rows: DailySalesRow[]; totalCartons: number; totalAmount: number; totalPaid: number }>()
+  const groups = new Map<string, { key: string; customer: string; licenseHolder?: string; rows: DailySalesRow[]; totalCartons: number; totalAmount: number; totalPaid: number }>()
   const add = (total: number, value: number) => (Math.round(total * 100) + Math.round(value * 100)) / 100
   for (const row of rows) {
     const name = row.customer.trim()
-    const key = row.customerId ? `customer:${row.customerId}` : `name:${name.toLowerCase().replace(/\s+/g, " ") || row.fsNumber || row.id}`
+    const normalize = (value: string) => value.toLowerCase().replace(/\s+/g, " ").trim()
+    const other = row.anotherCustomerName?.trim() || ""
+    const anotherCustomer = other && normalize(other) !== normalize(name) ? other : ""
+    const ownerKey = row.customerId || normalize(name) || row.fsNumber || row.id
+    const key = JSON.stringify([ownerKey, normalize(anotherCustomer)])
     const group = groups.get(key) ?? {
-      key, customer: name || "Customer not recorded", rows: [],
+      key, customer: anotherCustomer || name || "Customer not recorded",
+      licenseHolder: anotherCustomer ? name : undefined, rows: [],
       totalCartons: 0, totalAmount: 0, totalPaid: 0,
     }
     group.rows.push(row)

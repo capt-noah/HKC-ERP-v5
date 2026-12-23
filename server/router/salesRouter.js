@@ -1,3 +1,4 @@
+import { correctPostedIssueAnotherCustomer } from "../modules/sales/anotherCustomer.js"
 import { Router } from "express"
 import { salesService } from "../modules/sales/salesService.js"
 import { authorizeRoles, normalizeRole } from "../modules/auth/authMiddleware.js"
@@ -201,6 +202,19 @@ salesRouter.get(["/sales-issues/:id", "/sales_issues/:id"], async (req, res, nex
     const result = await salesService.get(req.params.id)
     res.status(result.status).json(result.body)
   } catch (err) {
+    next(err)
+  }
+})
+
+salesRouter.patch("/sales-issues/:id/another-customer", requireSuperAdmin, async (req, res, next) => {
+  try {
+    if (!Object.hasOwn(req.body || {}, "another_customer_name")) {
+      return res.status(400).json({ error: "Another customer name is required. Send an empty name to clear it." })
+    }
+    const result = await correctPostedIssueAnotherCustomer(req.params.id, req.body.another_customer_name, req.user)
+    res.status(result.status).json(result.body)
+  } catch (err) {
+    if (err.status === 400) return res.status(400).json({ error: err.message })
     next(err)
   }
 })

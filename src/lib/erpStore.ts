@@ -289,6 +289,7 @@ export interface SalesOrder {
   quotationId?: string
   customer: string
   customerId?: string
+  another_customer_name?: string | null
   customerPhone?: string
   customerGroup?: string
   paymentAdvices?: Array<{ id?: string; name: string; url: string; size?: number }>

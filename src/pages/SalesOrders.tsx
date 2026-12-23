@@ -1,3 +1,5 @@
+import { AnotherCustomerField } from "@/components/sales/AnotherCustomerField"
+import { customerDisplayName } from "@/lib/anotherCustomer"
 import { CustomerCreditStatus } from "@/components/sales/CustomerCreditStatus"
 import { useState, useEffect, useRef, useMemo } from "react"
 import { useSearchParams } from "react-router-dom"
@@ -244,6 +246,7 @@ export default function SalesOrders() {
 
   // New Sales Order Form State
   const [newCustomerId, setNewCustomerId] = useState("")
+  const [anotherCustomerName, setAnotherCustomerName] = useState("")
   const [customerSearchInput, setCustomerSearchInput] = useState("")
   const [showCustomerDropdown, setShowCustomerDropdown] = useState(false)
   const [saveCustomerToRegistry, setSaveCustomerToRegistry] = useState(true)
@@ -280,7 +283,7 @@ export default function SalesOrders() {
 
   // Filtered data for tables
   const filteredOrders = salesOrders.filter((so) => {
-    const cust = (so.customer || (so as any).customer_name || "").toLowerCase()
+    const cust = customerDisplayName(so.customer || (so as any).customer_name, so.another_customer_name).toLowerCase()
     const id = (so.id || "").toLowerCase()
     const desc = (so.desc || (so as any).description || "").toLowerCase()
     const q = (soSearch || "").toLowerCase()
@@ -391,6 +394,7 @@ export default function SalesOrders() {
     setNewWarehouse(targetWh)
     setNewPaymentType(isWh1Target ? "Credit" : "Cash")
     setNewCustomerId("")
+    setAnotherCustomerName("")
     setCustomerSearchInput("")
     setShowCustomerDropdown(false)
     setCustPhone("")
@@ -883,6 +887,7 @@ export default function SalesOrders() {
       id: soId,
       customerId: selectedCust?.id || undefined,
       customer: selectedCust?.name || finalCustName,
+      another_customer_name: anotherCustomerName.trim() || null,
       customerPhone: custPhone.trim() || selectedCust?.phone || "",
       customerGroup: selectedCust?.category || (isWh1Order ? "Commodities Exporter / Union" : "Pharmaceutical Distributor"),
       warehouse: finalHeaderWh,
@@ -1133,7 +1138,7 @@ export default function SalesOrders() {
               <td style={{ width: `${colWidths.customer}px` }} className="py-4 px-4 overflow-hidden">
                 <div className="flex flex-col">
                   <span className="font-black text-zinc-950 text-xs tracking-tight leading-tight mb-0.5 truncate">
-                    {so.customer}
+                    {customerDisplayName(so.customer, so.another_customer_name)}
                   </span>
                   <span className="text-[10px] text-zinc-500 font-bold tracking-tight truncate">
                     {so.customerPhone ? `📞 ${so.customerPhone} • ` : ""}{so.customerGroup || "Client"}
@@ -1389,7 +1394,7 @@ export default function SalesOrders() {
           >
             <h2 className="text-xl font-black text-zinc-950 mb-1">Generate Sales Invoice</h2>
             <p className="text-xs font-semibold text-zinc-500 mb-4">
-              Creates an Accounts Receivable invoice in Finance for customer <span className="font-bold text-zinc-800">{selectedOrder.customer}</span>.
+              Creates an Accounts Receivable invoice in Finance for customer <span className="font-bold text-zinc-800">{customerDisplayName(selectedOrder.customer, selectedOrder.another_customer_name)}</span>.
             </p>
 
             <div className="space-y-4 mb-6">
@@ -1627,6 +1632,7 @@ export default function SalesOrders() {
                     {newPaymentType === "Credit" && (
                       <CustomerCreditStatus customerId={newCustomerId} customerName={customerSearchInput} />
                     )}
+                    <AnotherCustomerField value={anotherCustomerName} onChange={setAnotherCustomerName} pill />
                   </div>
                   {(() => {
                     const isWh1Order = isWH1(newWarehouse, warehouses)
@@ -2399,6 +2405,7 @@ export default function SalesOrders() {
             placeholder="Enter order description..."
             className="w-full px-3 py-2 rounded-xl bg-zinc-50 border border-zinc-200 text-xs font-semibold outline-none resize-none" 
           />
+          <AnotherCustomerField value={editingOrder.another_customer_name} onChange={(name) => setEditingOrder({ ...editingOrder, another_customer_name: name || null })} />
         </div>
 
         {(() => {

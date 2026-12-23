@@ -1,3 +1,4 @@
+import { customerDisplayName } from "@/lib/anotherCustomer"
 import { useEffect, useState, useMemo } from "react"
 import { Wallet, Calendar, ArrowUpRight, DollarSign, TrendingUp, TrendingDown, BarChart3, RefreshCw, Package, ChevronLeft, ChevronRight } from "lucide-react"
 import { FloatingNav } from "@/components/FloatingNav"
@@ -681,7 +682,7 @@ export default function FinanceOverview() {
                         {isPaid ? "Paid" : inv.status}
                       </span>
                     </div>
-                    <p className="text-xs font-bold truncate">{inv.customer_name}</p>
+                    <p className="text-xs font-bold truncate">{customerDisplayName(inv.customer_name, inv.another_customer_name)}</p>
                     <div className="flex items-center justify-between mt-2 pt-1 border-t border-black/5 text-[10px]">
                       <span className="text-gray-400 font-semibold">{isPaid ? `Paid on ${inv.issue_date}` : `Due ${inv.due_date}`}</span>
                       <span className="font-mono font-black text-xs">
@@ -1082,7 +1083,7 @@ export default function FinanceOverview() {
                                 {inv.status}
                               </span>
                             </div>
-                            <p className="text-xs font-bold text-black">{inv.customer_name}</p>
+                            <p className="text-xs font-bold text-black">{customerDisplayName(inv.customer_name, inv.another_customer_name)}</p>
                             <p className="text-[10px] text-gray-400 font-medium">Due: {inv.due_date}</p>
                           </div>
 

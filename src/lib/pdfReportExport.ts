@@ -417,7 +417,15 @@ export async function exportDailyReportPdf(days: DailySalesDay[], fileName: stri
     else draw(dateBanner, peach)
 
     groups.forEach((group, groupIndex) => {
-      const customerBanner = prepareSheetRow([{ text: group.customer, bold: true }], [tableWidth], font, bold, 8)
+      const customerBanner = prepareSheetRow([{ text: group.licenseHolder ? `Another customer: ${group.customer}` : group.customer, bold: true }], [tableWidth], font, bold, 8)
+      const licenseBanner = group.licenseHolder
+        ? prepareSheetRow([{ text: `Trade-license holder: ${group.licenseHolder}` }], [tableWidth], font, bold, 8)
+        : null
+      const bannerHeight = customerBanner.height + (licenseBanner?.height ?? 0)
+      const drawCustomer = () => {
+        draw(customerBanner, supplierGreen)
+        if (licenseBanner) draw(licenseBanner)
+      }
       const subtotal = totalsRow("Customer subtotal", group.totalCartons, group.totalAmount, group.totalPaid)
       const lines = group.rows.map((row) => prepareSheetRow([
         { text: reportDate(row.date) },
@@ -428,19 +436,19 @@ export async function exportDailyReportPdf(days: DailySalesDay[], fileName: stri
         { text: formatMoney(row.unitPrice), align: "right" },
         { text: formatMoney(row.total), align: "right", bold: true },
         { text: row.payAmount > 0 ? formatMoney(row.payAmount) : "-", align: "right" },
-        { text: row.customer },
+        { text: group.customer },
         { text: row.fsNumber },
         { text: row.remark },
       ], columns, font, bold, 8))
       const totalsHeight = subtotal.height + (groupIndex === groups.length - 1 ? dayTotal.height : 0)
-      if (position.top - customerBanner.height - lines[0].height - (lines.length === 1 ? totalsHeight : 0) < 26) startDayPage()
-      draw(customerBanner, supplierGreen)
+      if (position.top - bannerHeight - lines[0].height - (lines.length === 1 ? totalsHeight : 0) < 26) startDayPage()
+      drawCustomer()
 
       lines.forEach((line, index) => {
         const required = line.height + (index === lines.length - 1 ? totalsHeight : 0)
         if (position.top - required < 26) {
           startDayPage()
-          draw(customerBanner, supplierGreen)
+          drawCustomer()
         }
         draw(line)
       })

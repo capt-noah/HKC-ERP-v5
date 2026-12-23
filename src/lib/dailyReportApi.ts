@@ -91,6 +91,7 @@ export interface DailyReportTransaction {
   supplierId: string | null
   supplierName: string
   party: string
+  anotherCustomerName?: string
   unitCost: number
   sellingPrice: number
   unitPrice: number
@@ -165,6 +166,7 @@ export interface DailySalesRow {
   payAmount: number
   customer: string
   customerId?: string
+  anotherCustomerName?: string
   fsNumber: string
   remark: string
 }
