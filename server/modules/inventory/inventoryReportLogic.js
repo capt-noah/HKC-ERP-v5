@@ -883,7 +883,7 @@ export async function getSupplierStockReport(user) {
     pool.query("SELECT id, name FROM suppliers"),
     pool.query(`
       SELECT sm.id, sm.product_id, sm.warehouse_id, sm.batch_no, sm.source_batch_id, sm.movement_type,
-        sm.quantity, sm.party, sm.notes, sm.reference_type, sm.created_at,
+        sm.quantity, sm.party, sm.notes, sm.reference_type,
         EXISTS (
           SELECT 1 FROM sales_issues issue
           WHERE (issue.id = sm.reference_id OR issue.fs_no = sm.reference_id)
@@ -895,20 +895,21 @@ export async function getSupplierStockReport(user) {
   const scope = reportWarehouseScope(user, warehouses)
   const asOf = getLocalDateString()
   const productById = new Map(products.map((product) => [product.id, product]))
-  const supplierById = new Map(suppliers.map((supplier) => [supplier.id, supplier.name]))
+  const supplierById = new Map(suppliers.map((supplier) => [supplier.id, recordedReceiptSupplier({ party: supplier.name })]))
   const batchesById = new Map()
   const lotsByKey = new Map()
   const productsWithLots = new Set()
   const lots = []
-  const registeredSuppliers = new Map(suppliers.map((supplier) => [supplierNameKey(supplier.name), supplier.name]))
+  const registeredSuppliers = new Map([...supplierById.values()].filter(Boolean).map((name) => [supplierNameKey(name), name]))
+  const supplierNames = new Map(registeredSuppliers)
 
   const warehouseFor = (value) => resolveWarehouseInfo(value, warehouses)
   const visible = (warehouse) => warehouse.warehouseType === "PHARMA_WH" && (!scope || scope.has(warehouse.canonicalKey))
   const keyFor = (productId, warehouse, batchNo) => JSON.stringify([productId, warehouse.canonicalKey, String(batchNo || "").trim().toUpperCase()])
 
-  function addLot(product, warehouse, batch, balance, useProductSupplier = true) {
+  function addLot(product, warehouse, batch, balance) {
     const key = keyFor(product.id, warehouse, batch.batch_no)
-    const lot = { key, product, warehouse, balance, intake: null, sold: 0, receiptSuppliers: new Set(), useProductSupplier }
+    const lot = { key, product, warehouse, balance, intake: null, sold: 0, receiptSuppliers: new Set() }
     lots.push(lot)
     return lot
   }
@@ -946,7 +947,7 @@ export async function getSupplierStockReport(user) {
     let lot = source?.product.id === product.id && source.warehouse.canonicalKey === warehouse.canonicalKey
       ? source : matching.length === 1 ? matching[0] : unmatchedLots.get(key)
     if (!lot) {
-      lot = addLot(product, warehouse, movement, 0, matching.length === 0)
+      lot = addLot(product, warehouse, movement, 0)
       unmatchedLots.set(key, lot)
     }
 
@@ -956,23 +957,38 @@ export async function getSupplierStockReport(user) {
     if (category === "SOLD" && movement.posted_sale && String(movement.reference_type).toUpperCase() === "SALES_ISSUE") lot.sold += qty
     const supplierReceipt = ["RECEIPT", "INBOUND", "ENTRY", "OPENING_BALANCE"].includes(kind)
     if ((supplierReceipt || kind === "TRANSFER_IN") && qty > 0) {
-      const order = String(movement.created_at || "") + ":" + movement.id
-      if (!lot.intake || order < lot.intake.order) lot.intake = { order, qty }
+      lot.intake = (lot.intake ?? 0) + qty
     }
     if (supplierReceipt) {
       const supplier = registeredSuppliers.get(supplierNameKey(movement.party)) || recordedReceiptSupplier(movement)
-      if (supplier) lot.receiptSuppliers.add(supplierNameKey(supplier))
-      if (supplier && !registeredSuppliers.has(supplierNameKey(supplier))) registeredSuppliers.set(supplierNameKey(supplier), supplier)
+      if (supplier) {
+        const supplierKey = supplierNameKey(supplier)
+        lot.receiptSuppliers.add(supplierKey)
+        if (!supplierNames.has(supplierKey)) supplierNames.set(supplierKey, supplier)
+      }
     }
+  }
+
+  function lotSupplierKey(lot) {
+    if (lot.receiptSuppliers.size > 1) return ""
+    if (lot.receiptSuppliers.size === 1) return lot.receiptSuppliers.values().next().value
+    const name = supplierById.get(lot.product.supplier_id) || recordedReceiptSupplier({ party: lot.product.supplier_name })
+    const key = supplierNameKey(name)
+    if (name && !supplierNames.has(key)) supplierNames.set(key, name)
+    return key
   }
 
   const groups = new Map()
   for (const lot of lots) {
     const { product, warehouse } = lot
-    const candidates = [...lot.receiptSuppliers]
-    const supplierName = (candidates.length === 1 ? registeredSuppliers.get(candidates[0]) : "")
-      || (candidates.length === 0 && lot.useProductSupplier ? supplierById.get(product.supplier_id) || recordedReceiptSupplier({ party: product.supplier_name }) : "")
-      || "Unassigned Supplier"
+    let supplierKey = lotSupplierKey(lot)
+    const matching = lotsByKey.get(lot.key) || []
+    // Legacy movements can identify a product and printed batch without identifying the intake row.
+    if (unmatchedLots.get(lot.key) === lot && lot.receiptSuppliers.size === 0 && matching.length) {
+      const candidates = new Set(matching.map(lotSupplierKey))
+      supplierKey = candidates.size === 1 ? candidates.values().next().value : ""
+    }
+    const supplierName = supplierNames.get(supplierKey) || "Unassigned Supplier"
     const groupKey = supplierNameKey(supplierName)
     const group = groups.get(groupKey) || { supplierName, rows: new Map() }
     groups.set(groupKey, group)
@@ -983,9 +999,9 @@ export async function getSupplierStockReport(user) {
     const rowKey = JSON.stringify([nameKey || product.id, warehouse.canonicalKey, unit.trim().toLowerCase()])
     const row = group.rows.get(rowKey) || {
       id: rowKey, item, warehouse: warehouse.warehouseCode, unit,
-      opening: 0, sold: 0, balance: 0,
+      opening: null, sold: 0, balance: 0,
     }
-    row.opening = row.opening === null || !lot.intake ? null : row.opening + lot.intake.qty
+    if (lot.intake !== null) row.opening = (row.opening ?? 0) + lot.intake
     row.sold += lot.sold
     row.balance += lot.balance
     group.rows.set(rowKey, row)

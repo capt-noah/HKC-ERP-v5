@@ -2,7 +2,7 @@ import type { DailySalesRow, SupplierStockRow } from "./dailyReportApi"
 
 export const supplierStockColumns = ["", "Item", "Initial Stock", "Sold", "Balance"]
 export const dailySalesColumns = ["Date of sales", "Item name", "QTY", "UOM", "Cart", "Unit Price", "Total", "Pay amnt", "Customer", "FS Number", "Remark"]
-export const supplierStockPeriodNote = "All quantities use the recorded item unit. A dash in Initial Stock indicates missing intake history."
+export const supplierStockPeriodNote = "Initial Stock totals recorded receipts and transfers in. A dash means no intake was recorded. Quantities use the listed unit."
 
 export function reportDate(date: string): string {
   const [year, month, day] = date.split("-")
